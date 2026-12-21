@@ -749,6 +749,10 @@ section{animation:fadeIn .22s ease}
 .fr-my.watching,.fr-my.rewatching{background:rgba(59,130,246,.2);color:#93c5fd}
 .fr-my.planned{background:rgba(245,158,11,.2);color:#fde68a}
 .fr-my.dropped{background:rgba(239,68,68,.2);color:#fca5a5}
+.cp-unmute{position:absolute;top:56px;left:50%;transform:translateX(-50%);z-index:8;background:rgba(124,92,255,.92);
+  color:#fff;border:none;border-radius:999px;padding:8px 16px;font-size:13px;font-weight:600;cursor:pointer;
+  box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.cp-unmute.hidden{display:none}
 </style>
 </head>
 <body>
@@ -995,6 +999,7 @@ section{animation:fadeIn .22s ease}
         <iframe id="iframeEl" class="hidden" allowfullscreen allow="autoplay; fullscreen"></iframe>
         <div id="cpSpinner" class="cp-spinner hidden"><div class="cp-ring"></div><div id="cpSpinnerText" class="cp-spinner-text"></div></div>
         <div id="roomBar" class="room-bar hidden"></div>
+        <button id="cpUnmute" class="cp-unmute hidden" type="button">🔇 Без звука - нажми, чтобы включить</button>
         <button id="skipBtn" class="skip-btn hidden" onclick="triggerActiveSkip()">Пропустить опенинг</button>
         <div id="cpOverlay" class="cp-overlay">
           <div id="cpTapZone" class="cp-tap-zone">
@@ -3121,6 +3126,19 @@ function skipStartPosition(){
   return state.pendingSeek;
 }
 
+function showUnmuteHint(){
+  document.getElementById('cpUnmute')?.classList.remove('hidden');
+}
+function autoUnmute(){
+  if(!state.autoMuted) return;
+  state.autoMuted = false;
+  videoEl.muted = false;
+  applySavedVolume();
+  document.getElementById('cpUnmute')?.classList.add('hidden');
+}
+// Любой клик или клавиша на странице - это разрешение браузера на звук
+['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, autoUnmute, true));
+
 function openExternalPlayer(){
   const st = getSelectedStream();
   if(!st || !st.urls){ toast('Нет активного потока'); return; }
@@ -3190,6 +3208,7 @@ videoEl.addEventListener('seeking', () => {
 
 // Громкость запоминается для каждого аниме (сезон на Shikimori - отдельное аниме), новое берёт последнюю
 videoEl.addEventListener('volumechange', () => {
+  if(state.autoMuted) return;  // браузер заглушил сам - сохранённую громкость не трогаем
   const vol = JSON.stringify({ v: videoEl.volume, m: videoEl.muted });
   localStorage.setItem('anime_vol_last', vol);
   if(state.anime) localStorage.setItem('anime_vol_' + state.anime.id, vol);
@@ -3985,7 +4004,15 @@ function quietPause(){ if(!videoEl.paused){ roomQuiet.pause++; videoEl.pause(); 
 function quietPlay(){
   if(videoEl.paused){
     roomQuiet.play++;
-    videoEl.play().catch(() => { roomQuiet.play = Math.max(0, roomQuiet.play - 1); renderRoomBar('Нажми ▶, браузер не дал запустить видео сам'); });
+    videoEl.play().catch(e => {
+      roomQuiet.play = Math.max(0, roomQuiet.play - 1);
+      if(e.name !== 'NotAllowedError') return;  // прервано перемоткой или сменой потока - повторит сверка
+      // Без клика браузер пускает только видео без звука: идём в ногу с комнатой без звука, звук вернёт любой клик
+      state.autoMuted = true;
+      videoEl.muted = true;
+      roomQuiet.play++;
+      videoEl.play().then(showUnmuteHint).catch(() => { roomQuiet.play = Math.max(0, roomQuiet.play - 1); });
+    });
   }
 }
 function quietSeek(t){
