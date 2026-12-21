@@ -701,6 +701,54 @@ section{animation:fadeIn .22s ease}
 .card{color:inherit;text-decoration:none;display:block}
 .pill-rw{background:transparent;border:none;color:var(--muted);padding:0 4px;font-size:14px;cursor:pointer;opacity:.6}
 .pill-rw.on{color:var(--accent);opacity:1;font-weight:700}
+.cp-spinner{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:12px;pointer-events:none;z-index:6;background:radial-gradient(circle,rgba(0,0,0,.35),transparent 70%)}
+.cp-spinner.hidden{display:none}
+.cp-ring{width:54px;height:54px;border-radius:50%;border:4px solid rgba(255,255,255,.15);border-top-color:var(--accent);
+  animation:cp-spin .8s linear infinite;filter:drop-shadow(0 0 10px rgba(124,92,255,.6))}
+.cp-spinner-text{font-size:13px;color:#e2e8f0;background:rgba(0,0,0,.55);padding:4px 10px;border-radius:8px;max-width:80%;text-align:center}
+.cp-spinner-text:empty{display:none}
+@keyframes cp-spin{to{transform:rotate(360deg)}}
+.room-bar{position:absolute;top:10px;left:10px;z-index:7;display:flex;flex-wrap:wrap;gap:6px;align-items:center;
+  background:rgba(10,11,18,.78);border:1px solid var(--border-hi);border-radius:12px;padding:6px 8px;font-size:12px;
+  backdrop-filter:blur(6px);max-width:calc(100% - 20px)}
+.room-bar.hidden{display:none}
+.room-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.08);color:#e2e8f0}
+.room-chip.wait{background:rgba(245,158,11,.22);color:#fde68a}
+.room-chip.me{outline:1px solid rgba(124,92,255,.6)}
+.room-wait{color:#fde68a;font-weight:600}
+.room-bar button{background:rgba(255,255,255,.08);border:none;color:#fff;border-radius:8px;padding:3px 8px;font-size:12px;cursor:pointer}
+.room-bar button:hover{background:rgba(255,255,255,.16)}
+#cpRoomBtn.on{color:var(--accent)}
+.search-box{position:relative}
+.search-suggest{position:absolute;top:calc(100% + 6px);left:0;right:0;z-index:60;background:rgba(14,16,24,.98);
+  border:1px solid var(--border-hi);border-radius:14px;padding:6px;box-shadow:0 18px 40px rgba(0,0,0,.6);min-width:300px}
+.search-suggest.hidden{display:none}
+.sg-item{display:flex;gap:10px;align-items:center;padding:6px;border-radius:10px;color:inherit;text-decoration:none;cursor:pointer}
+.sg-item:hover,.sg-item.sel{background:rgba(124,92,255,.18)}
+.sg-item img{width:38px;height:54px;object-fit:cover;border-radius:6px;flex:none;background:#111}
+.sg-title{font-weight:600;font-size:14px;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.sg-sub{font-size:12px;color:var(--muted);margin-top:2px}
+.sg-all{display:block;text-align:center;padding:8px;font-size:13px;color:var(--accent);cursor:pointer;border-radius:10px}
+.sg-all:hover{background:rgba(124,92,255,.12)}
+.sg-empty{padding:10px;color:var(--muted);font-size:13px;text-align:center}
+.franchise{margin:18px 0 6px}
+.franchise h3{margin:0 0 10px}
+.fr-track{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px;scroll-snap-type:x proximity}
+.fr-item{flex:none;width:150px;scroll-snap-align:start;color:inherit;text-decoration:none;background:var(--card,rgba(255,255,255,.04));
+  border:1px solid var(--border);border-radius:12px;overflow:hidden;position:relative;transition:transform .15s}
+.fr-item:hover{transform:translateY(-2px)}
+.fr-item.current{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.fr-item img{width:100%;height:96px;object-fit:cover;display:block;background:#111}
+.fr-num{position:absolute;top:6px;left:6px;background:rgba(0,0,0,.75);border-radius:8px;padding:1px 7px;font-weight:700;font-size:12px}
+.fr-body{padding:7px 8px}
+.fr-name{font-size:12.5px;font-weight:600;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.fr-sub{font-size:11px;color:var(--muted);margin-top:3px}
+.fr-my{display:inline-block;margin-top:4px;font-size:11px;padding:1px 6px;border-radius:6px;background:rgba(255,255,255,.08)}
+.fr-my.completed{background:rgba(16,185,129,.2);color:#6ee7b7}
+.fr-my.watching,.fr-my.rewatching{background:rgba(59,130,246,.2);color:#93c5fd}
+.fr-my.planned{background:rgba(245,158,11,.2);color:#fde68a}
+.fr-my.dropped{background:rgba(239,68,68,.2);color:#fca5a5}
 </style>
 </head>
 <body>
@@ -766,7 +814,8 @@ section{animation:fadeIn .22s ease}
   </nav>
   <div class="header-right">
     <form class="search-box" onsubmit="doSearch(event)">
-      <input id="searchInput" type="search" placeholder="Поиск аниме...">
+      <input id="searchInput" type="search" placeholder="Поиск аниме..." autocomplete="off">
+      <div id="searchSuggest" class="search-suggest hidden"></div>
       <button class="search-submit" type="submit" title="Найти">🔍</button>
     </form>
     <button class="icon-btn" onclick="openSettings()" title="Настройки">⚙</button>
@@ -944,6 +993,8 @@ section{animation:fadeIn .22s ease}
       <div class="video-wrap" id="videoWrap">
         <video id="videoEl" playsinline crossorigin="anonymous"></video>
         <iframe id="iframeEl" class="hidden" allowfullscreen allow="autoplay; fullscreen"></iframe>
+        <div id="cpSpinner" class="cp-spinner hidden"><div class="cp-ring"></div><div id="cpSpinnerText" class="cp-spinner-text"></div></div>
+        <div id="roomBar" class="room-bar hidden"></div>
         <button id="skipBtn" class="skip-btn hidden" onclick="triggerActiveSkip()">Пропустить опенинг</button>
         <div id="cpOverlay" class="cp-overlay">
           <div id="cpTapZone" class="cp-tap-zone">
@@ -977,6 +1028,7 @@ section{animation:fadeIn .22s ease}
                 <span id="cpTime" class="cp-time">0:00 / 0:00</span>
               </div>
               <div class="cp-right">
+                <button id="cpRoomBtn" class="cp-btn cp-text-btn" type="button" title="Смотреть вместе" onclick="roomButton()">👥</button>
                 <div class="cp-speed-wrap">
                   <button id="cpEpBtn" class="cp-btn cp-text-btn" type="button" title="Серия">Серия</button>
                   <div id="cpEpMenu" class="cp-speed-menu cp-menu cp-ep-menu hidden"></div>
@@ -1025,6 +1077,8 @@ section{animation:fadeIn .22s ease}
       </div>
       <div class="kbd-hint">Клавиши: Пробел/K — пауза, ←/→ ±5с, J/L ±10с, S — пропуск OP/ED (+85с), F — экран, M — звук, N/P — след./пред. серия</div>
     </div>
+
+    <div id="franchiseWrap"></div>
 
     <div class="bar" style="justify-content:space-between">
       <h3>Серии</h3>
@@ -1716,6 +1770,55 @@ async function doSearch(e){
     grid.innerHTML = emptyStateHtml('⚠', 'Ошибка поиска', err.message);
   }
 }
+// Подсказки при наборе: сервер ищет с опечатками и неправильной раскладкой и ранжирует по похожести
+let suggestTimer = null, suggestSeq = 0, suggestSel = -1;
+function initSearchSuggest(){
+  const input = document.getElementById('searchInput');
+  const box = document.getElementById('searchSuggest');
+  const close = () => { box.classList.add('hidden'); suggestSel = -1; };
+  input.addEventListener('input', () => {
+    clearTimeout(suggestTimer);
+    const q = input.value.trim();
+    if(q.length < 2){ close(); return; }
+    suggestTimer = setTimeout(async () => {
+      const seq = ++suggestSeq;
+      box.innerHTML = '<div class="sg-empty">Ищу…</div>';
+      box.classList.remove('hidden');
+      try{
+        const res = await apiFetch('/search?q=' + encodeURIComponent(q));
+        if(seq !== suggestSeq) return;
+        const items = (res.items || []).slice(0, 7);
+        box.innerHTML = items.length ? items.map(it => `
+          <a class="sg-item" href="#anime/${esc(it.id)}" data-id="${esc(it.id)}">
+            <img src="${esc(it.poster || '')}" alt="" loading="lazy">
+            <div><div class="sg-title">${esc(it.russian || it.name)}</div>
+            <div class="sg-sub">${esc([it.name !== it.russian ? it.name : '', it.year, (getReleaseBadge(it) || {}).text].filter(Boolean).join(' · '))}</div></div>
+          </a>`).join('') + `<div class="sg-all">Все результаты по «${esc(q)}»</div>`
+          : '<div class="sg-empty">Ничего не нашлось</div>';
+        suggestSel = -1;
+        box.querySelectorAll('.sg-item').forEach(a => a.onclick = e => {
+          if(e.button !== 0 || e.ctrlKey || e.metaKey) return;
+          e.preventDefault(); close(); openAnime(a.dataset.id);
+        });
+        box.querySelector('.sg-all')?.addEventListener('click', () => { close(); doSearch({ preventDefault(){} }); });
+      }catch{ if(seq === suggestSeq) close(); }
+    }, 300);
+  });
+  input.addEventListener('keydown', e => {
+    const items = [...box.querySelectorAll('.sg-item')];
+    if(box.classList.contains('hidden') || !items.length) return;
+    if(e.key === 'ArrowDown' || e.key === 'ArrowUp'){
+      e.preventDefault();
+      suggestSel = (suggestSel + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      items.forEach((a, i) => a.classList.toggle('sel', i === suggestSel));
+    } else if(e.key === 'Enter' && suggestSel >= 0){
+      e.preventDefault(); close(); openAnime(items[suggestSel].dataset.id);
+    } else if(e.key === 'Escape'){ close(); }
+  });
+  input.addEventListener('blur', () => setTimeout(close, 200));
+  input.form?.addEventListener('submit', close);
+}
+
 function clearSearch(){ document.getElementById('searchSection').classList.add('hidden'); }
 
 // --- SOCIAL (ВМЕСТЕ) ---
@@ -2210,10 +2313,37 @@ async function openAnime(id, explicitEp=null, fromHash=false){
 
     renderDetailHead();
     renderEpisodes();
+    loadFranchise(a.id);
     await loadAllSources(a.id, startEp);
   }catch(err){
     document.getElementById('detailHead').innerHTML = emptyStateHtml('⚠', 'Ошибка загрузки аниме', err.message);
   }
+}
+
+// Порядок просмотра: вся франшиза по дате выхода, отметки из моего списка Shikimori
+async function loadFranchise(id){
+  const wrap = document.getElementById('franchiseWrap');
+  wrap.innerHTML = '';
+  try{
+    const res = await apiFetch('/anime/' + encodeURIComponent(id) + '/franchise');
+    if(!state.anime || String(state.anime.id) !== String(id)) return;
+    const items = res.items || [];
+    if(items.length < 2) return;
+    const myText = m => !m ? '' : ({completed: '✓ Просмотрено', watching: `Смотрю · ${m.episodes}`, rewatching: 'Пересматриваю',
+      planned: 'В планах', on_hold: 'Отложено', dropped: 'Брошено'}[m.status] || '');
+    wrap.innerHTML = `<div class="franchise"><h3>Порядок просмотра</h3><div class="fr-track">${items.map((it, i) => `
+      <a class="fr-item${it.current ? ' current' : ''}" href="#anime/${esc(it.id)}" data-id="${esc(it.id)}" title="${esc(it.name)}">
+        <img src="${esc(it.poster)}" alt="" loading="lazy"><span class="fr-num">${i + 1}</span>
+        <div class="fr-body"><div class="fr-name">${esc(it.name)}</div>
+        <div class="fr-sub">${esc([it.year, it.kind].filter(Boolean).join(' · '))}</div>
+        ${myText(it.my) ? `<span class="fr-my ${esc(it.my.status)}">${esc(myText(it.my))}</span>` : ''}</div>
+      </a>`).join('')}</div></div>`;
+    wrap.querySelectorAll('.fr-item').forEach(a => a.onclick = e => {
+      if(e.button !== 0 || e.ctrlKey || e.metaKey || a.classList.contains('current')) { if(a.classList.contains('current')) e.preventDefault(); return; }
+      e.preventDefault(); openAnime(a.dataset.id);
+    });
+    wrap.querySelector('.fr-item.current')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }catch{}
 }
 
 function renderDetailHead(){
@@ -2623,6 +2753,10 @@ async function playEpisode(ep){
 
   // Build ordered candidate list
   const candidates = [];
+  // В комнате все смотрят один источник и озвучку - их задаёт тот, кто включил серию
+  if(state.roomForce && state.sourceData[state.roomForce.src] && !state.sourceData[state.roomForce.src].error){
+    candidates.push({ src: state.roomForce.src, voice: state.roomForce.voice || '' });
+  }
   if(state.sourcePref !== 'auto'){
     const d = state.sourceData[state.sourcePref];
     if(d && !d.error){
@@ -2821,7 +2955,17 @@ function setRouteBadge(text, cls=''){
   const b = document.getElementById('routeBadge');
   b.textContent = text;
   b.className = 'route-pill ' + cls;
+  // Пока идёт подбор источника и выхода - крутилка в плеере с тем же текстом
+  if(cls === 'warn') showSpinner(text); else hideSpinner();
 }
+
+function showSpinner(text=''){
+  const el = document.getElementById('cpSpinner');
+  if(!el) return;
+  document.getElementById('cpSpinnerText').textContent = text;
+  el.classList.remove('hidden');
+}
+function hideSpinner(){ document.getElementById('cpSpinner')?.classList.add('hidden'); }
 
 function startStreamPlayback(token = state.playToken){
   if(state.playerMode === 'iframe' && state.iframeUrl){
@@ -2876,13 +3020,15 @@ function tryRouteIndex(st, chain, idx, token){
     setRouteBadge(`Через: ${ROUTE_LABELS[route]}`, '');
     state.reconnecting = false;
     state.streamEp = state.curEp;
+    roomOnReady();
     reportSource(state.activeSource, true);
     if(state.pendingSeek > 0){
       v.currentTime = state.pendingSeek;
       state.pendingSeek = 0;
     }
     applySavedVolume();
-    v.play().catch(()=>{});
+    // В комнате запуск решает комната (ждём остальных), иначе играем сразу
+    if(!state.room) v.play().catch(()=>{});
     startProgressSaver();
     clearTimeout(state.prefetchTimer);
     state.prefetchTimer = setTimeout(prefetchNextEpisode, 20000);
@@ -2901,11 +3047,14 @@ function tryRouteIndex(st, chain, idx, token){
   v.oncanplay = onReady;
   v.onerror = () => { if(!started) failNext(); else reconnectStream(token); };
 
+  // Опенинг в самом начале и автопропуск включён - грузим серию сразу с конца опенинга, а не сам опенинг
+  const startAt = skipStartPosition();
+
   if(st.hls && window.Hls && Hls.isSupported()){
     // Запас 3 минуты вперёд: скорость до CDN бывает всего в 1,5 раза выше битрейта (замер 21.12: 2 Мбит/с при
     // 1,3 Мбит/с у 720p), и с буфером в 30 с любая просадка канала останавливала видео
     const hls = new Hls({ maxBufferLength: 180, maxMaxBufferLength: 300, maxBufferSize: 200 * 1000 * 1000,
-      backBufferLength: 30, enableWorker: true });
+      backBufferLength: 30, enableWorker: true, startPosition: startAt > 0 ? startAt : -1 });
     state.hls = hls;
     hls.loadSource(url);
     hls.attachMedia(v);
@@ -2942,6 +3091,17 @@ function reconnectStream(token){
 window.addEventListener('online', () => {
   if(state.reconnectTimer){ clearTimeout(state.reconnectTimer); state.reconnectTimer = null; state.reconnectTry = 0; reconnectStream(state.playToken); }
 });
+
+function skipStartPosition(){
+  const p = state.pendingSeek || 0;
+  if(!document.getElementById('chkAutoSkip')?.checked) return p;
+  const op = (state.skips || []).find(s => s.type === 'op' && Number(s.start) <= p + 3 && Number(s.end) > p);
+  if(!op) return p;
+  state.autoSkippedKeys.add(`${state.curEp}_${op.type}_${op.start}`);
+  state.pendingSeek = Number(op.end);
+  toast('Опенинг пропущен');
+  return state.pendingSeek;
+}
 
 function openExternalPlayer(){
   const st = getSelectedStream();
@@ -3675,8 +3835,12 @@ document.addEventListener('keydown', e => {
 // --- Boot ---
 async function boot(){
   loadPrefs();
+  initSearchSuggest();
+  const roomId = new URLSearchParams(location.search).get('room');
   try{
-    await apiFetch('/me');
+    if(roomId) await apiFetch('/room/' + encodeURIComponent(roomId) + '/join').catch(e => toast('Комната: ' + e.message));
+    state.me = await apiFetch('/me');
+    if(roomId) setTimeout(() => joinRoom(roomId), 300);
     state.data = await apiFetch('/data');
     if(!state.data.settings) state.data.settings = {};
     if(!state.data.settings.shikimori_nick) state.data.settings.shikimori_nick = DEFAULT_NICK;
@@ -3685,6 +3849,246 @@ async function boot(){
     loadShikiList(false);
   }catch{}
 }
+// --- Совместный просмотр ---
+// Комната на сервере держит общее состояние, события приходят потоком (EventSource). Общая пауза, перемотка,
+// серия и источник. Пока у кого-то грузится видео, остальные стоят на паузе и видят, кого ждут.
+function roomMemberId(){
+  let id = localStorage.getItem('anime_member');
+  if(!id){ id = Math.random().toString(36).slice(2, 10); localStorage.setItem('anime_member', id); }
+  return id;
+}
+function roomName(){
+  if(state.me && !state.me.guest) return state.data?.settings?.shikimori_nick || 'Хозяин';
+  let n = localStorage.getItem('anime_guest_name');
+  if(!n){ n = (prompt('Как тебя показывать в комнате?') || '').trim().slice(0, 30) || 'Гость'; localStorage.setItem('anime_guest_name', n); }
+  return n;
+}
+function roomLink(){ return location.origin + location.pathname + '?room=' + encodeURIComponent(state.room.id); }
+function roomCurrentVoice(){ return ((state.autoCandidates || [])[state.autoCandidateIdx || 0] || {}).voice || ''; }
+
+async function roomSend(type, extra={}){
+  if(!state.room) return;
+  const body = { type, member: roomMemberId(), name: roomName(), ...extra };
+  try{
+    const res = await apiFetch('/room/' + encodeURIComponent(state.room.id) + '/event', { method: 'POST', body: JSON.stringify(body) });
+    if(res.state){ state.room.state = res.state; state.room.stateAt = Date.now(); }
+  }catch(e){ toast('Комната: ' + e.message); }
+}
+function roomPlaybackFields(){
+  return { anime_id: state.anime?.id, title: state.anime?.russian || state.anime?.name || '', poster: state.anime?.poster || '',
+    ep: state.curEp, src: state.activeSource, voice: roomCurrentVoice(), position: videoEl.currentTime || 0, rate: videoEl.playbackRate };
+}
+
+async function roomButton(){
+  if(state.room){
+    navigator.clipboard?.writeText(roomLink()).then(() => toast('Ссылка на комнату скопирована'), () => prompt('Ссылка на комнату:', roomLink()));
+    return;
+  }
+  if(state.me?.guest) return;
+  if(!state.anime){ toast('Сначала открой аниме'); return; }
+  try{
+    const room = await apiFetch('/room', { method: 'POST', body: JSON.stringify({
+      member: roomMemberId(), name: roomName(), state: { ...roomPlaybackFields(), playing: !videoEl.paused } }) });
+    joinRoom(room.id);
+    setTimeout(() => navigator.clipboard?.writeText(roomLink()).then(
+      () => toast('Комната создана, ссылка скопирована - отправь друзьям'),
+      () => prompt('Ссылка на комнату:', roomLink())), 300);
+  }catch(e){ toast('Не удалось создать комнату: ' + e.message); }
+}
+
+function joinRoom(id){
+  leaveRoom(true);
+  // buffering: null - сервер ещё не знает, готов ли я; первое же сообщение уйдёт обязательно
+  state.room = { id, members: [], state: null, stateAt: 0, buffering: null };
+  const url = API + '/room/' + encodeURIComponent(id) + '/stream?member=' + encodeURIComponent(roomMemberId()) + '&name=' + encodeURIComponent(roomName());
+  const es = new EventSource(url, { withCredentials: true });
+  state.room.es = es;
+  state.room.lastMsg = Date.now();
+  es.onmessage = ev => { if(state.room) state.room.lastMsg = Date.now(); try{ handleRoomMsg(JSON.parse(ev.data)); }catch{} };
+  es.onerror = () => { if(state.room) renderRoomBar('Связь с комнатой пропала, переподключаюсь…'); };
+  document.getElementById('cpRoomBtn').classList.add('on');
+  clearInterval(state.roomDriftTimer);
+  state.roomDriftTimer = setInterval(roomDriftCheck, 4000);
+  renderRoomBar();
+}
+function leaveRoom(silent=false){
+  if(!state.room) return;
+  state.room.es?.close();
+  clearInterval(state.roomDriftTimer);
+  state.room = null;
+  state.roomForce = null;
+  document.getElementById('roomBar').classList.add('hidden');
+  document.getElementById('cpRoomBtn').classList.remove('on');
+  if(!silent) toast('Вышел из комнаты');
+}
+
+function roomExpectedPosition(){
+  const st = state.room?.state;
+  if(!st) return 0;
+  const waiting = (state.room.members || []).some(m => m.buffering);
+  return st.position + (st.playing && !waiting ? (Date.now() - state.room.stateAt) / 1000 * (st.rate || 1) : 0);
+}
+
+// Действия плеера, сделанные по команде комнаты, помечаются заранее и обратно в комнату не уходят.
+// Пометка разовая на конкретное событие (pause/play/seeked), а не окно по времени: свои клики не теряются.
+const roomQuiet = { pause: 0, play: 0, seeked: 0, ratechange: 0 };
+function quietPause(){ if(!videoEl.paused){ roomQuiet.pause++; videoEl.pause(); } }
+function quietPlay(){
+  if(videoEl.paused){
+    roomQuiet.play++;
+    videoEl.play().catch(() => { roomQuiet.play = Math.max(0, roomQuiet.play - 1); renderRoomBar('Нажми ▶, браузер не дал запустить видео сам'); });
+  }
+}
+function quietSeek(t){
+  if(!videoEl.duration || Math.abs(videoEl.currentTime - t) < 0.5) return;
+  roomQuiet.seeked++; state.ownSeek = true; videoEl.currentTime = t;
+}
+function quietTake(kind){ if(roomQuiet[kind] > 0){ roomQuiet[kind]--; return true; } return false; }
+// Своё действие сразу отражается в локальном состоянии комнаты, не дожидаясь ответа сервера
+function roomLocalState(fields){
+  if(!state.room || !state.room.state) return;
+  Object.assign(state.room.state, fields);
+  state.room.stateAt = Date.now();
+}
+
+function handleRoomMsg(m){
+  if(!state.room) return;
+  if(m.type === 'ping') return;
+  if(m.members) state.room.members = m.members;
+  if(m.state){ state.room.state = m.state; state.room.stateAt = Date.now(); }
+  const st = state.room.state || {};
+  if(m.type === 'hello' || m.type === 'episode' || m.type === 'source'){
+    const before = state.roomFollowing;
+    if(st.anime_id){
+      state.roomForce = st.src ? { src: st.src, voice: st.voice || '' } : null;
+      const sameAnime = state.anime && String(state.anime.id) === String(st.anime_id);
+      const sameEp = sameAnime && String(state.curEp) === String(st.ep);
+      const sameSrc = state.activeSource === st.src && String(roomCurrentVoice()) === String(st.voice || '');
+      if(m.type === 'episode' && !st.src){
+        // Кто-то включил другую серию: ждём, какой источник у него заработал, и пока стоим
+        roomSetBuffering(true);
+        quietPause();
+      } else if(!sameAnime){
+        state.roomFollowing = true;
+        roomSetBuffering(true);
+        state.pendingSeek = st.position || 0;
+        openAnime(st.anime_id, st.ep);
+      } else if(!sameEp || (st.src && !sameSrc)){
+        state.roomFollowing = true;
+        roomSetBuffering(true);
+        state.pendingSeek = st.position || 0;
+        playEpisode(String(st.ep));
+      }
+    }
+    // Уже на нужной серии (например, хозяин, создавший комнату) - сообщить, готово ли видео
+    if(m.type === 'hello' && !state.roomFollowing && !before) roomSetBuffering(!(videoEl.readyState >= 3));
+  }
+  if(['play', 'pause', 'seek', 'hello', 'rate'].includes(m.type) && !state.roomFollowing){
+    const want = roomExpectedPosition();
+    if(Math.abs((videoEl.currentTime || 0) - want) > 1.5) quietSeek(want);
+    if(st.rate && videoEl.playbackRate !== st.rate){ roomQuiet.ratechange++; videoEl.playbackRate = st.rate; }
+  }
+  if(m.type === 'join' && m.from !== roomMemberId()) toast(`${m.name} в комнате`);
+  if(m.type === 'leave') toast(`${m.name} вышел`);
+  roomSyncPlayState();
+  renderRoomBar();
+}
+
+// Играть, только если комната играет и никто не грузится
+function roomSyncPlayState(){
+  if(!state.room || !state.room.state || state.roomFollowing) return;
+  const others = (state.room.members || []).filter(x => x.buffering && x.id !== roomMemberId());
+  const shouldPlay = state.room.state.playing && !others.length && !state.room.buffering;
+  if(shouldPlay && videoEl.paused && videoEl.readyState < 2){
+    videoEl.addEventListener('canplay', roomSyncPlayState, { once: true });
+  } else if(shouldPlay && videoEl.paused){
+    const want = roomExpectedPosition();
+    if(Math.abs(videoEl.currentTime - want) > 1.5) quietSeek(want);
+    quietPlay();
+  } else if(!shouldPlay && !videoEl.paused){
+    quietPause();
+  }
+}
+
+function roomSetBuffering(on){
+  if(!state.room || state.room.buffering === on) return;
+  state.room.buffering = on;
+  roomSend('buffer', { buffering: on });
+  renderRoomBar();
+}
+
+// Своя серия готова к показу: если её включил я - сообщить комнате источник и озвучку
+function roomOnReady(){
+  if(!state.room) return;
+  // Готовность - когда есть кадры для показа, а не когда прочитан плейлист
+  if(videoEl.readyState < 3){ videoEl.addEventListener('canplay', roomOnReady, { once: true }); return; }
+  state.roomFollowing = false;
+  if(state.roomLocalEpisode){
+    state.roomLocalEpisode = false;
+    roomSend('source', { ...roomPlaybackFields(), playing: true });
+  }
+  roomSetBuffering(false);
+  setTimeout(roomSyncPlayState, 200);
+}
+
+function roomDriftCheck(){
+  // Поток молчит дольше 40 с (сервер пингует каждые 15) - соединение зависло, переподключаемся
+  if(state.room && Date.now() - (state.room.lastMsg || 0) > 40000){ joinRoom(state.room.id); return; }
+  if(!state.room || !state.room.state || state.roomFollowing) return;
+  const others = (state.room.members || []).some(x => x.buffering);
+  if(!state.room.state.playing || others || videoEl.paused || videoEl.seeking) return;
+  const want = roomExpectedPosition();
+  if(Math.abs(videoEl.currentTime - want) > 2) quietSeek(want);
+}
+
+function renderRoomBar(note=''){
+  const bar = document.getElementById('roomBar');
+  if(!state.room){ bar.classList.add('hidden'); return; }
+  const me = roomMemberId();
+  const members = state.room.members || [];
+  const waiting = members.filter(x => x.buffering).map(x => x.id === me ? 'тебя' : x.name);
+  bar.innerHTML = `<span>👥</span>${members.map(x => `<span class="room-chip${x.buffering ? ' wait' : ''}${x.id === me ? ' me' : ''}">
+      ${x.buffering ? '⏳' : '✓'} ${esc(x.name)}</span>`).join('')}
+    ${note ? `<span class="room-wait">${esc(note)}</span>` : (waiting.length && state.room.state?.playing ? `<span class="room-wait">Ждём ${esc(waiting.join(', '))}…</span>` : '')}
+    <button type="button" onclick="roomButton()">Ссылка</button><button type="button" onclick="leaveRoom()">Выйти</button>`;
+  bar.classList.remove('hidden');
+}
+
+// Свои действия уходят в комнату
+const roomActive = () => state.room && !state.roomFollowing && state.tab === 'detail' && !state.parkTimer;
+videoEl.addEventListener('play', () => {
+  if(quietTake('play') || !roomActive()) return;
+  roomLocalState({ playing: true, position: videoEl.currentTime });
+  roomSend('play', roomPlaybackFields());
+});
+videoEl.addEventListener('pause', () => {
+  if(quietTake('pause') || !roomActive() || videoEl.ended) return;
+  roomLocalState({ playing: false, position: videoEl.currentTime });
+  roomSend('pause', roomPlaybackFields());
+});
+videoEl.addEventListener('seeked', () => {
+  if(quietTake('seeked') || !roomActive()) return;
+  roomLocalState({ position: videoEl.currentTime });
+  roomSend('seek', { ...roomPlaybackFields(), playing: state.room.state?.playing ?? !videoEl.paused });
+});
+videoEl.addEventListener('ratechange', () => { if(!quietTake('ratechange') && roomActive()) roomSend('rate', roomPlaybackFields()); });
+videoEl.addEventListener('waiting', () => { if(state.room && !videoEl.paused) roomSetBuffering(true); });
+videoEl.addEventListener('playing', () => { if(state.room && !state.roomFollowing) roomSetBuffering(false); });
+// Видео догрузилось, пока стоит на паузе (ждём других, перемотка) - я готов
+videoEl.addEventListener('canplay', () => { if(state.room && state.room.buffering && !state.roomFollowing) { roomSetBuffering(false); roomSyncPlayState(); } });
+{
+  const origPlayEpisode = playEpisode;
+  playEpisode = async function(ep){
+    if(state.room && !state.roomFollowing){
+      state.roomLocalEpisode = true;
+      state.roomForce = null;
+      roomSetBuffering(true);
+      roomSend('episode', { ...roomPlaybackFields(), ep: String(ep), position: 0, playing: true, src: null, voice: null });
+    }
+    return origPlayEpisode.apply(this, arguments);
+  };
+}
+
 boot();
 </script>
 </body>

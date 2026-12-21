@@ -406,16 +406,78 @@ def rewrite_m3u8(content: str, base_url: str, headers: dict, via: str) -> str:
 
 # --- Source 1: Shikimori ---
 
+_EN = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`"
+_RU = "йцукенгшщзхъфывапролджэячсмитьбюё"
+_TO_RU = str.maketrans(_EN + _EN.upper(), _RU + _RU.upper())
+_TO_EN = str.maketrans(_RU + _RU.upper(), _EN + _EN.upper())
+
+
+def _fuzzy_norm(text: str) -> str:
+    text = (text or "").lower().replace("ё", "е").replace("э", "е").replace("й", "и")
+    return re.sub(r"[^a-zа-я0-9]+", " ", text).strip()
+
+
+def _fuzzy_score(query: str, names: list) -> float:
+    """Похожесть запроса на название: целиком и по лучшему куску названия той же длины (опечатки, части имени)."""
+    import difflib
+    q = _fuzzy_norm(query)
+    best = 0.0
+    for name in names:
+        n = _fuzzy_norm(name)
+        if not n or not q:
+            continue
+        if q in n:
+            best = max(best, 1.0)
+            continue
+        best = max(best, difflib.SequenceMatcher(None, q, n).ratio())
+        words = n.split()
+        for i in range(len(words)):
+            for j in range(i + 1, min(len(words), i + len(q.split()) + 2) + 1):
+                best = max(best, difflib.SequenceMatcher(None, q, " ".join(words[i:j])).ratio())
+    return best
+
+
+def _search_variants(query: str) -> list:
+    """Варианты запроса для неточного поиска: раскладка, обрезанные слова, отдельные слова."""
+    q = query.strip()
+    out = [q]
+    swapped = q.translate(_TO_RU) if re.search(r"[a-z]", q, re.I) and not re.search(r"[а-я]", q, re.I) else q.translate(_TO_EN)
+    if re.fullmatch(r"[^а-яА-Я]+", q) and re.search(r"[;',.\[\]`]|[^aeiouy\s]{4,}", q.lower()):
+        out.append(q.translate(_TO_RU))
+    words = [w for w in re.split(r"\s+", q) if len(w) > 3]
+    if words:
+        out.append(" ".join(w[:max(3, len(w) - 2)] for w in words))
+    out += [w for w in words if len(w) > 4][:2]
+    seen, res = set(), []
+    for v in out:
+        if v and v.lower() not in seen:
+            seen.add(v.lower())
+            res.append(v)
+    return res[:4]
+
+
 def shiki_search(query: str) -> list:
-    url = f"{SHIKI_BASE}/api/animes?search={urllib.parse.quote(query)}&limit=18&order=popularity"
-    items, _, _ = fetch_json(url, headers={"User-Agent": "PersonalAnimeWeb/1.0"})
+    """Поиск с опечатками: Shikimori ищет точно, поэтому при малом числе результатов пробуем варианты
+    запроса и ранжируем всё по похожести названий."""
+    found = {}
+    variants = _search_variants(query)
+    for i, v in enumerate(variants):
+        try:
+            items = shiki_get(f"/api/animes?search={urllib.parse.quote(v)}&limit=18&order=popularity", 3600)
+        except Exception:
+            items = []
+        for rank, a in enumerate(items):
+            found.setdefault(str(a.get("id")), (a, i, rank))
+        if i == 0 and len(found) >= 8:
+            break
     res = []
-    for a in items:
+    for a, variant_idx, rank in found.values():
         img = (a.get("image") or {}).get("original") or (a.get("image") or {}).get("preview") or ""
         if img.startswith("/"):
             img = SHIKI_BASE + img
         aired = a.get("aired_on") or ""
-        res.append({
+        score = _fuzzy_score(query, [a.get("russian"), a.get("name"), a.get("russian", "").translate(_TO_EN)])
+        res.append(({
             "id": str(a.get("id")),
             "name": a.get("name") or "",
             "russian": a.get("russian") or a.get("name") or "",
@@ -426,9 +488,35 @@ def shiki_search(query: str) -> list:
             "episodes_aired": a.get("episodes_aired") or 0,
             "status": a.get("status") or "",
             "kind": a.get("kind") or "",
-        })
-    return res
+        }, score - variant_idx * 0.05 - rank * 0.01))
+    res.sort(key=lambda x: -x[1])
+    return [r for r, sc in res if sc > 0.35][:18] or [r for r, _ in res][:18]
 
+
+_FRANCHISE_KINDS = {"TV Сериал", "Фильм", "OVA", "ONA", "Спешл", "ТВ спешл", "TV Special"}
+
+
+def shiki_franchise(shiki_id: str) -> dict:
+    """Порядок просмотра: тайтлы франшизы по дате выхода и мой статус по каждому."""
+    data = shiki_get(f"/api/animes/{urllib.parse.quote(str(shiki_id))}/franchise", 6 * 3600)
+    mine = {}
+    nick = (load_data().get("settings") or {}).get("shikimori_nick") or DEFAULT_NICK
+    if nick:
+        try:
+            for r in shiki_rates(shiki_user(nick)["id"]):
+                mine[str((r.get("anime") or {}).get("id"))] = {"status": r.get("status"), "episodes": r.get("episodes") or 0}
+        except Exception:
+            pass
+    items = []
+    for n in data.get("nodes") or []:
+        if n.get("kind") not in _FRANCHISE_KINDS and str(n.get("id")) != str(shiki_id):
+            continue
+        img = n.get("image_url") or ""
+        items.append({"id": str(n.get("id")), "name": n.get("name") or "", "year": n.get("year") or "",
+                      "kind": n.get("kind") or "", "poster": img, "date": n.get("date") or 0,
+                      "current": str(n.get("id")) == str(shiki_id), "my": mine.get(str(n.get("id")))})
+    items.sort(key=lambda x: x["date"] or 9e12)
+    return {"items": items}
 
 def shiki_anime_detail(shiki_id: str) -> dict:
     url = f"{SHIKI_BASE}/api/animes/{urllib.parse.quote(str(shiki_id))}"
@@ -1327,6 +1415,146 @@ def social_feed() -> dict:
     return {"users": users, "items": list(items.values()), "settings": st}
 
 
+# --- Совместный просмотр: комнаты, гостевой вход по ссылке, события через Server-Sent Events ---
+# Комната держит общее состояние (аниме, серия, источник, озвучка, пауза, позиция). Участник шлёт события
+# POST /api/room/<id>/event, остальные получают их потоком GET /api/room/<id>/stream. Гость входит по ссылке
+# ?room=<id> без пароля, но его сессия годится только для просмотра: сохранять историю, избранное и
+# настройки владельца он не может. Комната живёт 6 часов без событий.
+
+ROOM_TTL = 6 * 3600
+_rooms = {}
+_rooms_lock = threading.Lock()
+
+
+def _room_public(room: dict) -> dict:
+    now = time.time()
+    st = dict(room["state"])
+    # Пока кто-то грузит, общее время стоит: все ждут его
+    waiting = any(v.get("buffering") and now - v["seen"] < 60 for v in room["members"].values())
+    if st.get("playing") and st.get("at") and not waiting:
+        st["position"] = st.get("position", 0) + (now - st["at"]) * st.get("rate", 1)
+    st["at"] = now
+    members = [{"id": k, "name": v["name"], "buffering": bool(v.get("buffering"))}
+               for k, v in room["members"].items() if now - v["seen"] < 60]
+    return {"id": room["id"], "state": st, "members": members, "host": room["host"]}
+
+
+def room_cleanup() -> None:
+    now = time.time()
+    with _rooms_lock:
+        for rid in [k for k, r in _rooms.items() if now - r["updated"] > ROOM_TTL]:
+            for q in _rooms[rid]["subs"]:
+                q.append(None)
+            del _rooms[rid]
+
+
+def room_create(state: dict, member: str, name: str) -> dict:
+    room_cleanup()
+    rid = secrets.token_urlsafe(6)
+    room = {"id": rid, "state": {**state, "at": time.time()}, "members": {member: {"name": name, "seen": time.time()}},
+            "host": member, "subs": [], "updated": time.time(), "cond": threading.Condition()}
+    with _rooms_lock:
+        _rooms[rid] = room
+    return _room_public(room)
+
+
+def room_get(rid: str):
+    with _rooms_lock:
+        return _rooms.get(rid)
+
+
+def room_event(rid: str, member: str, name: str, event: dict) -> dict:
+    room = room_get(rid)
+    if not room:
+        raise KeyError("комнаты нет или она закрыта")
+    now = time.time()
+    kind = event.get("type")
+    with room["cond"]:
+        prev = room["members"].get(member) or {}
+        st = room["state"]
+        # Зафиксировать текущую общую позицию до изменения состава ждущих
+        st["position"] = _room_public(room)["state"].get("position", 0)
+        st["at"] = now
+        buffering = bool(event.get("buffering")) if kind == "buffer" else prev.get("buffering", False)
+        room["members"][member] = {"name": name, "seen": now, "buffering": buffering}
+        if kind in ("play", "pause", "seek", "episode", "source", "rate"):
+            for key in ("anime_id", "title", "poster", "ep", "src", "voice", "position", "rate"):
+                if key in event:
+                    st[key] = event[key]
+            if kind == "play":
+                st["playing"] = True
+            elif kind in ("pause", "episode", "source"):
+                st["playing"] = kind != "pause" and bool(event.get("playing", st.get("playing")))
+            st["at"] = now
+        room["updated"] = now
+        out = {"type": kind, "from": member, "name": name, "state": _room_public(room)["state"],
+               "members": _room_public(room)["members"], "text": str(event.get("text") or "")[:500]}
+        for q in room["subs"]:
+            q.append(out)
+        room["cond"].notify_all()
+    return out
+
+
+def room_stream(handler, rid: str, member: str, name: str) -> None:
+    """Держит соединение и отдаёт события комнаты как text/event-stream, пинг раз в 15 с."""
+    room = room_get(rid)
+    if not room:
+        handler._send_json({"error": "комнаты нет или она закрыта"}, 404)
+        return
+    q = []
+    with room["cond"]:
+        room["subs"].append(q)
+        room["members"][member] = {"name": name, "seen": time.time(), "buffering": True}
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("X-Accel-Buffering", "no")
+    handler.end_headers()
+    handler.close_connection = True
+
+    def send(obj):
+        handler.wfile.write(("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n").encode("utf-8"))
+        handler.wfile.flush()
+
+    try:
+        send({"type": "hello", "state": _room_public(room)["state"], "members": _room_public(room)["members"],
+              "host": room["host"]})
+        room_event(rid, member, name, {"type": "join"})
+        while True:
+            with room["cond"]:
+                if not q:
+                    room["cond"].wait(15)
+                items, q[:] = list(q), []
+                if member in room["members"]:
+                    room["members"][member]["seen"] = time.time()
+            if not items:
+                # Пинг событием, а не комментарием: по нему клиент понимает, что поток жив
+                send({"type": "ping"})
+                continue
+            for item in items:
+                if item is None:
+                    return
+                if item.get("from") != member or item.get("type") in ("join", "leave"):
+                    send(item)
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
+    finally:
+        with room["cond"]:
+            if q in room["subs"]:
+                room["subs"].remove(q)
+            room["members"].pop(member, None)
+        try:
+            room_event(rid, member, name, {"type": "leave"})
+        except KeyError:
+            pass
+
+
+def make_guest_token(rid: str) -> str:
+    payload = f"guest:{rid}:{int(time.time()) + ROOM_TTL}"
+    sig = hmac.new(SECRET_KEY, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
 # --- HTTP Server ---
 
 class AnimeHandler(BaseHTTPRequestHandler):
@@ -1354,19 +1582,32 @@ class AnimeHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
 
-    def _is_authed(self) -> bool:
-        if not ANIME_PASSWORD:
-            return True
+    def _session(self):
+        """"owner" - владелец (пароль), ("guest", room_id) - гость комнаты, None - не вошёл."""
         c_hdr = self.headers.get("Cookie")
-        if not c_hdr:
-            return False
-        c = SimpleCookie()
-        try:
-            c.load(c_hdr)
-        except Exception:
-            return False
-        m = c.get("anime_session")
-        return bool(m and verify_session_token(m.value))
+        m = None
+        if c_hdr:
+            c = SimpleCookie()
+            try:
+                c.load(c_hdr)
+                m = c.get("anime_session")
+            except Exception:
+                m = None
+        if m and verify_session_token(m.value):
+            payload = m.value.rsplit(".", 1)[0]
+            if payload.startswith("guest:"):
+                _, rid, exp = payload.split(":", 2)
+                if int(exp) > time.time() and room_get(rid):
+                    return ("guest", rid)
+            else:
+                return "owner"
+        return "owner" if not ANIME_PASSWORD else None
+
+    def _is_authed(self) -> bool:
+        return self._session() is not None
+
+    def _is_guest(self) -> bool:
+        return isinstance(self._session(), tuple)
 
     def _strip_prefix(self, path: str) -> str:
         if path == PREFIX:
@@ -1418,9 +1659,27 @@ class AnimeHandler(BaseHTTPRequestHandler):
             self._handle_proxy(info["u"], info.get("h") or {}, info.get("v") or ROUTE_ORDER[0])
             return
 
+        if rel.startswith("/api/room/") and rel.endswith("/join"):
+            # Вход по ссылке на комнату: гость получает сессию только на просмотр, владелец остаётся владельцем
+            rid = rel.split("/")[3]
+            room = room_get(rid)
+            if not room:
+                self._send_json({"error": "комнаты нет или она закрыта"}, 404)
+                return
+            headers = {}
+            if self._session() != "owner":
+                headers["Set-Cookie"] = (f"anime_session={make_guest_token(rid)}; Path={PREFIX or '/'}; "
+                                         f"Max-Age={ROOM_TTL}; HttpOnly; SameSite=Lax; Secure")
+            self._send_json(_room_public(room), 200, headers)
+            return
+
         if rel == "/api/me":
-            if not self._is_authed():
+            sess = self._session()
+            if not sess:
                 self._send_json({"authed": False}, 401)
+                return
+            if isinstance(sess, tuple):
+                self._send_json({"authed": True, "guest": sess[1], "settings": default_data()["settings"]})
                 return
             d = load_data()
             self._send_json({"authed": True, "settings": d.get("settings", {})})
@@ -1471,12 +1730,40 @@ class AnimeHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "not found"}, 404)
 
     def _handle_api_get(self, rel: str, qs: dict):
+        if rel.startswith("/api/room/"):
+            parts = rel.split("/")
+            rid = parts[3]
+            if len(parts) > 4 and parts[4] == "stream":
+                member = (qs.get("member") or [""])[0][:40] or secrets.token_hex(4)
+                name = (qs.get("name") or ["Гость"])[0][:40]
+                room_stream(self, rid, member, name)
+                return
+            room = room_get(rid)
+            self._send_json(_room_public(room) if room else {"error": "комнаты нет"}, 200 if room else 404)
+            return
+
+        if self._is_guest():
+            # Гостю не видно личное владельца: история, избранное, списки друзей
+            if rel == "/api/data":
+                self._send_json(default_data())
+                return
+            if rel == "/api/social":
+                self._send_json({"users": [], "items": [], "settings": {}, "error": "Доступно только владельцу"})
+                return
+            if rel == "/api/home":
+                feed = home_feed()
+                self._send_json({**feed, "continue": [], "watching": [], "awaited": []})
+                return
         if rel == "/api/search":
             q = (qs.get("q") or [""])[0].strip()
             if not q:
                 self._send_json({"items": []})
                 return
             self._send_json({"items": shiki_search(q)})
+            return
+
+        if rel.startswith("/api/anime/") and rel.endswith("/franchise"):
+            self._send_json(shiki_franchise(rel.split("/")[3]))
             return
 
         if rel.startswith("/api/anime/"):
@@ -1585,6 +1872,23 @@ class AnimeHandler(BaseHTTPRequestHandler):
 
     def _handle_api_post(self, rel: str):
         body = self._read_json_body()
+        if rel == "/api/room" and not self._is_guest():
+            room = room_create(body.get("state") or {}, str(body.get("member") or "owner")[:40],
+                               str(body.get("name") or "Хозяин")[:40])
+            self._send_json(room)
+            return
+        if rel.startswith("/api/room/") and rel.endswith("/event"):
+            rid = rel.split("/")[3]
+            try:
+                out = room_event(rid, str(body.get("member") or "")[:40], str(body.get("name") or "Гость")[:40], body)
+            except KeyError as e:
+                self._send_json({"error": str(e)}, 404)
+                return
+            self._send_json({"ok": True, "state": out["state"]})
+            return
+        if self._is_guest() and rel != "/api/watch/report":
+            self._send_json({"error": "Гость не может это менять"}, 403)
+            return
         d = load_data()
 
         if rel == "/api/watch/report":
