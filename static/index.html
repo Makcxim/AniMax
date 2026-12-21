@@ -583,6 +583,15 @@ section{animation:fadeIn .22s ease}
 }
 .cp-speed-menu button:hover{background:rgba(255,255,255,.1);color:#fff}
 .cp-speed-menu button.active{background:rgba(124,92,255,.28);color:#fff;font-weight:700}
+.cp-text-btn{font-size:13px;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cp-menu{max-height:min(320px,60vh);overflow-y:auto;min-width:150px;max-width:260px}
+.cp-menu button{text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cp-menu .cp-menu-group{font-size:11px;color:var(--muted);padding:6px 10px 2px;text-transform:uppercase;letter-spacing:.04em}
+.cp-ep-menu{display:grid !important;grid-template-columns:repeat(5,1fr);max-width:none;width:240px}
+.cp-ep-menu.hidden{display:none !important}
+.cp-ep-menu button{text-align:center;padding:6px 0}
+.cp-ep-menu button.watched{color:#8b93a7}
+@media (max-width:600px){ #cpVoiceBtn{max-width:80px} #cpPipBtn{display:none} }
 
 .player-footer{
   display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;
@@ -965,6 +974,18 @@ section{animation:fadeIn .22s ease}
                 <span id="cpTime" class="cp-time">0:00 / 0:00</span>
               </div>
               <div class="cp-right">
+                <div class="cp-speed-wrap">
+                  <button id="cpEpBtn" class="cp-btn cp-text-btn" type="button" title="Серия">Серия</button>
+                  <div id="cpEpMenu" class="cp-speed-menu cp-menu cp-ep-menu hidden"></div>
+                </div>
+                <div class="cp-speed-wrap">
+                  <button id="cpVoiceBtn" class="cp-btn cp-text-btn" type="button" title="Озвучка">Озвучка</button>
+                  <div id="cpVoiceMenu" class="cp-speed-menu cp-menu hidden"></div>
+                </div>
+                <div class="cp-speed-wrap">
+                  <button id="cpQualBtn" class="cp-btn cp-text-btn" type="button" title="Качество">auto</button>
+                  <div id="cpQualMenu" class="cp-speed-menu cp-menu hidden"></div>
+                </div>
                 <button id="cpSubBtn" class="cp-btn hidden" type="button" title="Субтитры">CC</button>
                 <div class="cp-speed-wrap">
                   <button id="cpSpeedBtn" class="cp-btn" type="button" title="Скорость">1x</button>
@@ -3079,11 +3100,68 @@ function flashSeekIndicator(side){
 }
 
 // Preview video (lazy, lowest HLS level, throttled 250ms, 3s timeout fallback)
+// Превью берёт самый лёгкий поток того же источника и выхода: кадр с 360p вместо 720p грузится в разы быстрее
 function getPreviewSourceUrl(){
-  return (state.hls && state.hls.url) || videoEl.currentSrc || videoEl.src || '';
+  const route = state.activeRoute;
+  const pick = [...(state.streams || [])].filter(s => s.urls && s.urls[route])
+    .sort((a, b) => (parseInt(a.quality) || 9999) - (parseInt(b.quality) || 9999))[0];
+  return (pick && pick.urls[route]) || (state.hls && state.hls.url) || videoEl.currentSrc || videoEl.src || '';
+}
+
+// Кадры превью кэшируются по 5-секундным отрезкам: повторное наведение показывает кадр сразу,
+// а пока грузится точный кадр - ближайший уже известный
+const PREVIEW_STEP = 5;
+const previewCache = new Map();
+function previewBucket(sec){ return Math.round(sec / PREVIEW_STEP) * PREVIEW_STEP; }
+function showCachedPreview(sec){
+  if(!previewCache.size) return false;
+  const want = previewBucket(sec);
+  let best = null, bestD = Infinity;
+  for(const k of previewCache.keys()){ const d = Math.abs(k - want); if(d < bestD){ bestD = d; best = k; } }
+  if(best === null || bestD > 60) return false;
+  const canvas = document.getElementById('cpPreviewCanvas');
+  canvas.getContext('2d').drawImage(previewCache.get(best), 0, 0, canvas.width, canvas.height);
+  document.getElementById('cpPreview').classList.remove('no-img');
+  return bestD === 0;
+}
+function storePreviewFrame(pv){
+  const c = document.createElement('canvas');
+  c.width = 160; c.height = 90;
+  c.getContext('2d').drawImage(pv, 0, 0, 160, 90);
+  previewCache.set(previewBucket(pv.currentTime), c);
+}
+
+// Прогрев: пока основное видео идёт с запасом буфера, превью-плеер обходит шкалу и складывает кадры в кэш
+// (сначала каждую минуту, потом каждые 20 и 5 секунд)
+let previewWarmTimer = null;
+function previewWarmStep(){
+  previewWarmTimer = null;
+  const dur = videoEl.duration || 0;
+  if(!dur || cp.previewFailed || cp.hoveringTimeline || document.hidden) return schedulePreviewWarm(4000);
+  const b = videoEl.buffered;
+  const ahead = b.length ? b.end(b.length - 1) - videoEl.currentTime : 0;
+  if(ahead < 60 && !videoEl.paused) return schedulePreviewWarm(4000);
+  for(const step of [60, 20, PREVIEW_STEP]){
+    for(let t = step / 2; t < dur; t += step){
+      if(!previewCache.has(previewBucket(t))){
+        ensurePreviewVideo();
+        if(!cp.previewVideo || cp.previewVideo.readyState < 1) return schedulePreviewWarm(1500);
+        cp.warming = true;
+        try{ cp.previewVideo.currentTime = t; }catch{}
+        return;
+      }
+    }
+  }
+}
+function schedulePreviewWarm(ms){
+  clearTimeout(previewWarmTimer);
+  previewWarmTimer = setTimeout(previewWarmStep, ms);
 }
 
 function destroyPreview(){
+  clearTimeout(previewWarmTimer); previewWarmTimer = null;
+  cp.warming = false;
+  if(getPreviewSourceUrl() !== cp.previewUrl) previewCache.clear();
   clearTimeout(cp.previewLoadTimer); cp.previewLoadTimer = null;
   clearTimeout(cp.previewSeekTimer); cp.previewSeekTimer = null;
   cp.previewPendingTime = null;
@@ -3138,13 +3216,24 @@ function ensurePreviewVideo(){
     cp.previewReady = true;
     cp.previewFailed = false;
     try{
-      const canvas = document.getElementById('cpPreviewCanvas');
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(pv, 0, 0, canvas.width, canvas.height);
-      box.classList.remove('no-img');
+      storePreviewFrame(pv);
+      if(!cp.warming){
+        const canvas = document.getElementById('cpPreviewCanvas');
+        canvas.getContext('2d').drawImage(pv, 0, 0, canvas.width, canvas.height);
+        box.classList.remove('no-img');
+      }
     }catch{
       cp.previewFailed = true;
       box.classList.add('no-img');
+    }
+    const wasWarming = cp.warming;
+    cp.warming = false;
+    if(cp.previewPendingTime !== null){
+      const t = cp.previewPendingTime;
+      cp.previewPendingTime = null;
+      try{ pv.currentTime = t; }catch{}
+    } else if(wasWarming){
+      schedulePreviewWarm(150);
     }
   });
 
@@ -3183,8 +3272,11 @@ function ensurePreviewVideo(){
 
 function requestPreviewSeek(sec){
   if(cp.previewFailed) return;
+  if(showCachedPreview(sec)) return;
   ensurePreviewVideo();
   if(!cp.previewVideo) return;
+  // Пока превью-плеер занят прогревом или прошлой перемоткой, новую точку берём после его seeked
+  if(cp.warming || cp.previewVideo.seeking){ cp.previewPendingTime = sec; return; }
   cp.previewPendingTime = sec;
   const now = Date.now();
   const wait = 250 - (now - cp.lastPreviewSeekAt);
@@ -3203,6 +3295,17 @@ function requestPreviewSeek(sec){
   } else if(!cp.previewSeekTimer){
     cp.previewSeekTimer = setTimeout(doSeek, wait);
   }
+}
+
+// Подписи на кнопках серии, озвучки и качества в плеере
+function syncPlayerMenuLabels(){
+  const ep = document.getElementById('cpEpBtn');
+  if(!ep) return;
+  ep.textContent = state.curEp ? `Серия ${state.curEp}` : 'Серия';
+  document.getElementById('cpVoiceBtn').textContent = state.voiceKey ? (state.voiceLabel || 'Озвучка')
+    : (state.autoVoiceTitle ? `Авто: ${state.autoVoiceTitle}` : 'Авто');
+  const q = document.getElementById('selQuality');
+  document.getElementById('cpQualBtn').textContent = q.selectedOptions[0]?.textContent || 'auto';
 }
 
 function updateTimelineHover(clientX){
@@ -3295,11 +3398,13 @@ function updateTimelineHover(clientX){
 
   // Timeline hover & drag
   tl.addEventListener('pointermove', e => {
+    cp.hoveringTimeline = true;
     const ratio = updateTimelineHover(e.clientX);
     if(cp.dragging && videoEl.duration){
+      // Пока тянешь - двигается только ползунок и превью, видео перематывается при отпускании
+      cp.dragRatio = ratio;
       document.getElementById('cpProg').style.width = (ratio * 100) + '%';
       document.getElementById('cpThumb').style.left = (ratio * 100) + '%';
-      videoEl.currentTime = ratio * videoEl.duration;
     }
   });
   tl.addEventListener('pointerdown', e => {
@@ -3308,16 +3413,17 @@ function updateTimelineHover(clientX){
     cp.dragging = true;
     tl.classList.add('dragging');
     const ratio = updateTimelineHover(e.clientX);
+    cp.dragRatio = ratio;
     if(videoEl.duration){
       document.getElementById('cpProg').style.width = (ratio * 100) + '%';
       document.getElementById('cpThumb').style.left = (ratio * 100) + '%';
-      videoEl.currentTime = ratio * videoEl.duration;
     }
     showControlsTemporarily();
   });
   const endDrag = e => {
     if(!cp.dragging) return;
     cp.dragging = false;
+    if(videoEl.duration && cp.dragRatio !== undefined) videoEl.currentTime = cp.dragRatio * videoEl.duration;
     tl.classList.remove('dragging');
     if(e.pointerType === 'touch') previewBox.classList.add('hidden');
     showControlsTemporarily();
@@ -3325,8 +3431,56 @@ function updateTimelineHover(clientX){
   tl.addEventListener('pointerup', endDrag);
   tl.addEventListener('pointercancel', endDrag);
   tl.addEventListener('pointerleave', () => {
+    cp.hoveringTimeline = false;
     if(!cp.dragging) previewBox.classList.add('hidden');
   });
+  videoEl.addEventListener('playing', () => { schedulePreviewWarm(8000); syncPlayerMenuLabels(); });
+  videoEl.addEventListener('loadedmetadata', syncPlayerMenuLabels);
+
+  // Меню серии, озвучки и качества внутри плеера - те же действия, что у списков над плеером
+  const menus = { cpEpBtn: 'cpEpMenu', cpVoiceBtn: 'cpVoiceMenu', cpQualBtn: 'cpQualMenu' };
+  const closeMenus = except => Object.values(menus).forEach(id => { if(id !== except) document.getElementById(id).classList.add('hidden'); });
+  const item = (text, active, onClick, cls = '') => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = text; b.title = text;
+    b.className = (active ? 'active ' : '') + cls;
+    b.onclick = e => { e.stopPropagation(); closeMenus(); onClick(); };
+    return b;
+  };
+  const builders = {
+    cpEpMenu: m => state.episodes.forEach(ep => m.appendChild(item(String(ep), String(ep) === String(state.curEp),
+      () => playEpisode(String(ep)), isEpisodeWatched(state.anime.id, ep) ? 'watched' : ''))),
+    cpVoiceMenu: m => {
+      m.appendChild(item('Авто' + (state.autoVoiceTitle ? ': ' + state.autoVoiceTitle : ''), !state.voiceKey, () => selectVoice('', '')));
+      const voices = getAvailableVoices();
+      [['Озвучка', voices.filter(v => v.type !== 'sub')], ['Субтитры', voices.filter(v => v.type === 'sub')]].forEach(([name, arr]) => {
+        if(!arr.length) return;
+        const g = document.createElement('div'); g.className = 'cp-menu-group'; g.textContent = name; m.appendChild(g);
+        arr.forEach(v => m.appendChild(item(v.title, v.key === state.voiceKey, () => selectVoice(v.key, v.title))));
+      });
+    },
+    cpQualMenu: m => {
+      const sel = document.getElementById('selQuality');
+      [...sel.options].forEach(o => m.appendChild(item(o.textContent, o.value === sel.value, () => {
+        sel.value = o.value; onQualityChange(); syncPlayerMenuLabels();
+      })));
+    },
+  };
+  Object.entries(menus).forEach(([btnId, menuId]) => {
+    document.getElementById(btnId).onclick = e => {
+      e.stopPropagation();
+      const m = document.getElementById(menuId);
+      const open = m.classList.contains('hidden');
+      closeMenus();
+      if(!open) return;
+      m.innerHTML = '';
+      builders[menuId](m);
+      m.classList.remove('hidden');
+      m.querySelector('.active')?.scrollIntoView({ block: 'center' });
+      showControlsTemporarily();
+    };
+  });
+  document.addEventListener('click', e => { if(!e.target.closest('.cp-speed-wrap')) closeMenus(); });
 
   document.getElementById('cpPlayBtn').onclick = () => {
     videoEl.paused ? videoEl.play().catch(()=>{}) : videoEl.pause();
