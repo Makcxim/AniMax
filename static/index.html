@@ -2794,7 +2794,10 @@ function tryRouteIndex(st, chain, idx, token){
   v.onerror = () => { if(!started) failNext(); else reconnectStream(token); };
 
   if(st.hls && window.Hls && Hls.isSupported()){
-    const hls = new Hls({ maxBufferLength: 30, enableWorker: true });
+    // Запас 3 минуты вперёд: скорость до CDN бывает всего в 1,5 раза выше битрейта (замер 21.12: 2 Мбит/с при
+    // 1,3 Мбит/с у 720p), и с буфером в 30 с любая просадка канала останавливала видео
+    const hls = new Hls({ maxBufferLength: 180, maxMaxBufferLength: 300, maxBufferSize: 200 * 1000 * 1000,
+      backBufferLength: 30, enableWorker: true });
     state.hls = hls;
     hls.loadSource(url);
     hls.attachMedia(v);
