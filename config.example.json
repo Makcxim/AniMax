@@ -5,9 +5,7 @@
   "password": "смени-меня",
   "shikimori_nick": "",
   "data_dir": "./data",
-  "exits": [
-    {"id": "vpn", "label": "VPN", "socks": "127.0.0.1:1090"},
-    {"id": "server", "label": "Сервер", "socks": null},
-    {"id": "home", "label": "Без VPN (дом)", "socks": "127.0.0.1:1091"}
+  "upstreams": [
+    {"id": "server", "label": "Сервер", "proxy": null}
   ]
 }

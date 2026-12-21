@@ -68,20 +68,26 @@ ANILIBRIA_BASE = "https://anilibria.top/api/v1"
 MIRURO_BASE = "https://miruro.cx"
 KODIK_BASE = "https://kodik-api.com"
 
-# Выходы сервера для запросов к источникам и потоков: прямой и SOCKS5 (VPN, домашний IP и т.п.).
-# Порядок в конфиге = порядок перебора. "direct" занят браузером зрителя.
-EXITS = CONFIG.get("exits") or [{"id": "server", "label": "Сервер", "socks": None}]
+# Upstream-прокси: через какие исходящие подключения сервер ходит к источникам и проксирует видео.
+# Каждое - {"id", "label", "proxy"}: "proxy": null - напрямую с IP сервера, "socks5://host:port" - через SOCKS5.
+# Порядок в конфиге = порядок перебора. id "direct" занят: так называется загрузка прямо в браузере.
+UPSTREAMS = CONFIG.get("upstreams") or CONFIG.get("exits") or [{"id": "server", "label": "Сервер", "proxy": None}]
 
 
 def _socks_addr(value):
     if not value:
         return None
-    host, _, port = str(value).rpartition(":")
+    value = str(value)
+    if "://" in value:
+        scheme, value = value.split("://", 1)
+        if scheme.lower() not in ("socks5", "socks5h"):
+            raise ValueError(f"upstream: поддерживается только socks5://, а не {scheme}://")
+    host, _, port = value.rstrip("/").rpartition(":")
     return (host or "127.0.0.1", int(port))
 
 
-SOCKS_PROXIES = {e["id"]: _socks_addr(e.get("socks")) for e in EXITS}
-ROUTE_ORDER = [e["id"] for e in EXITS]
+SOCKS_PROXIES = {u["id"]: _socks_addr(u.get("proxy", u.get("socks"))) for u in UPSTREAMS}
+ROUTE_ORDER = [u["id"] for u in UPSTREAMS]
 ROUTE_TTL = 86400  # 24 hours
 
 _route_lock = threading.Lock()
@@ -1368,7 +1374,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
             with open(INDEX_FILE, "rb") as f:
                 body = f.read()
             client = {"base": PREFIX, "defaultNick": DEFAULT_NICK,
-                      "exits": [{"id": e["id"], "label": e.get("label") or e["id"]} for e in EXITS]}
+                      "exits": [{"id": u["id"], "label": u.get("label") or u["id"]} for u in UPSTREAMS]}
             body = body.replace(b"<!--ANIMAX_CONFIG-->", (
                 "<script>window.ANIMAX = " + json.dumps(client, ensure_ascii=False) + ";</script>").encode("utf-8"))
             self.send_response(200)
