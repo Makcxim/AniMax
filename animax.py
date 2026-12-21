@@ -1520,7 +1520,11 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
         st["position"] = _room_public(room)["state"].get("position", 0)
         st["at"] = now
         buffering = bool(event.get("buffering")) if kind == "buffer" else prev.get("buffering", False)
-        room["members"][member] = {"name": name, "seen": now, "buffering": buffering}
+        # Ушедший не возвращается в список "призраком" через собственное событие leave
+        if kind == "leave":
+            room["members"].pop(member, None)
+        else:
+            room["members"][member] = {"name": name, "seen": now, "buffering": buffering}
         if kind in ("play", "pause", "seek", "episode", "source", "rate", "tick"):
             for key in ("anime_id", "title", "poster", "ep", "src", "voice", "position", "rate"):
                 if key in event:
@@ -1536,7 +1540,7 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
         for q in room["subs"]:
             q.append(out)
         room["cond"].notify_all()
-    if kind not in ("buffer", "join", "leave", "tick") or now - _rooms_saved_at > 10:
+    if kind not in ("buffer", "join", "leave", "tick", "hb") or now - _rooms_saved_at > 10:
         rooms_save()
     return out
 
@@ -1551,7 +1555,8 @@ def room_stream(handler, rid: str, member: str, name: str) -> None:
     q = []
     with room["cond"]:
         room["subs"].append(q)
-        room["members"][member] = {"name": name, "seen": time.time(), "buffering": True}
+        prev = room["members"].get(member) or {}
+        room["members"][member] = {"name": name, "seen": time.time(), "buffering": prev.get("buffering", False)}
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
     handler.send_header("Cache-Control", "no-store")
@@ -1587,8 +1592,9 @@ def room_stream(handler, rid: str, member: str, name: str) -> None:
         pass
     finally:
         with room["cond"]:
-            if q in room["subs"]:
-                room["subs"].remove(q)
+            # Подписки - списки, сравнивать только по идентичности: list.remove убирал первую равную,
+            # то есть чужую пустую очередь, и другой участник переставал получать события
+            room["subs"][:] = [x for x in room["subs"] if x is not q]
             room["members"].pop(member, None)
         try:
             room_event(rid, member, name, {"type": "leave"})

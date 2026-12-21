@@ -2937,6 +2937,12 @@ function renderIframe(){
 }
 
 function stopPlayback(){
+  // load() сбрасывает скорость и выкидывает поставленные в очередь события плеера - в комнату это не уходит
+  if(typeof roomQuiet !== 'undefined'){
+    roomQuiet.pause = roomQuiet.play = roomQuiet.ratechange = 0;
+    if(videoEl.playbackRate !== videoEl.defaultPlaybackRate) roomQuiet.ratechange++;
+    if(!videoEl.paused) roomQuiet.pause++;
+  }
   destroyPreview();
   clearTimeout(state.failoverTimer);
   clearInterval(state.progressTimer);
@@ -2962,6 +2968,12 @@ function setRouteBadge(text, cls=''){
   b.className = 'route-pill ' + cls;
   // Пока идёт подбор источника и выхода - крутилка в плеере с тем же текстом
   if(cls === 'warn') showSpinner(text); else hideSpinner();
+  // Видео не запустилось ни одним путём - в комнате не держать остальных в ожидании меня
+  if(cls === 'err' && state.room){
+    state.roomFollowing = false;
+    state.room.buffering = null;
+    roomSetBuffering(false);
+  }
 }
 
 function showSpinner(text=''){
@@ -3165,6 +3177,7 @@ function finishEpisode(){
   if(state.finishedEp === state.curEp || state.streamEp !== state.curEp) return;
   state.finishedEp = state.curEp;
   saveProgress(true);
+  if(state.room && typeof roomIsLeader === 'function' && !roomIsLeader()) return;
   if(document.getElementById('chkAutoNext').checked) stepEpisode(1);
   else videoEl.pause();
 }
@@ -3860,8 +3873,8 @@ async function boot(){
 // Комната на сервере держит общее состояние, события приходят потоком (EventSource). Общая пауза, перемотка,
 // серия и источник. Пока у кого-то грузится видео, остальные стоят на паузе и видят, кого ждут.
 function roomMemberId(){
-  let id = localStorage.getItem('anime_member');
-  if(!id){ id = Math.random().toString(36).slice(2, 10); localStorage.setItem('anime_member', id); }
+  let id = sessionStorage.getItem('anime_member');
+  if(!id){ id = Math.random().toString(36).slice(2, 10); sessionStorage.setItem('anime_member', id); }
   return id;
 }
 function roomName(){
@@ -3878,7 +3891,7 @@ async function roomSend(type, extra={}){
   const body = { type, member: roomMemberId(), name: roomName(), ...extra };
   try{
     const res = await apiFetch('/room/' + encodeURIComponent(state.room.id) + '/event', { method: 'POST', body: JSON.stringify(body) });
-    if(res.state){ state.room.state = res.state; state.room.stateAt = Date.now(); }
+    if(res.state && !['hb', 'tick', 'buffer'].includes(type)){ state.room.state = res.state; state.room.stateAt = Date.now(); }
   }catch(e){
     if(/комнаты нет/.test(e.message) && !state.me?.guest) roomRecreate();
     else toast('Комната: ' + e.message);
@@ -3940,6 +3953,7 @@ function joinRoom(id){
   state.room.lastMsg = Date.now();
   es.onmessage = ev => { if(state.room) state.room.lastMsg = Date.now(); try{ handleRoomMsg(JSON.parse(ev.data)); }catch{} };
   es.onerror = () => { if(state.room) renderRoomBar('Связь с комнатой пропала, переподключаюсь…'); };
+  es.onopen = () => { if(state.room){ state.room.buffering = null; state.roomHelloSeen = false; } };
   document.getElementById('cpRoomBtn').classList.add('on');
   clearInterval(state.roomDriftTimer);
   state.roomDriftTimer = setInterval(roomDriftCheck, 1000);
@@ -3949,6 +3963,7 @@ function leaveRoom(silent=false){
   if(!state.room) return;
   state.room.es?.close();
   clearInterval(state.roomDriftTimer);
+  if(state.room.state?.rate) roomSetRate(state.room.state.rate);
   state.room = null;
   state.roomForce = null;
   document.getElementById('roomBar').classList.add('hidden');
@@ -3974,10 +3989,20 @@ function quietPlay(){
   }
 }
 function quietSeek(t){
-  if(!videoEl.duration || Math.abs(videoEl.currentTime - t) < 0.5) return;
-  roomQuiet.seeked++; state.ownSeek = true; videoEl.currentTime = t;
+  if(!videoEl.duration || Math.abs(videoEl.currentTime - t) < 0.2) return;
+  state.roomQuietSeekTo = t; state.roomQuietSeekAt = Date.now();
+  state.ownSeek = true; videoEl.currentTime = t;
 }
-function quietTake(kind){ if(roomQuiet[kind] > 0){ roomQuiet[kind]--; return true; } return false; }
+function quietTake(kind){
+  if(kind === 'seeked'){
+    const own = state.roomQuietSeekTo != null && Date.now() - state.roomQuietSeekAt < 8000
+      && Math.abs(videoEl.currentTime - state.roomQuietSeekTo) < 1;
+    state.roomQuietSeekTo = null;
+    return own;
+  }
+  if(roomQuiet[kind] > 0){ roomQuiet[kind]--; return true; }
+  return false;
+}
 // Своё действие сразу отражается в локальном состоянии комнаты, не дожидаясь ответа сервера
 function roomLocalState(fields){
   if(!state.room || !state.room.state) return;
@@ -3989,6 +4014,14 @@ function handleRoomMsg(m){
   if(!state.room) return;
   if(m.type === 'ping') return;
   if(m.members) state.room.members = m.members;
+  if(m.host) state.room.host = m.host;
+  // Пульс участников: по нему ведущий видит, что у кого-то плеер завис (вкладка в фоне, внешний плеер)
+  state.room.hb = state.room.hb || {};
+  if(m.from) state.room.hb[m.from] = Date.now();
+  if(m.type === 'hello') (m.members || []).forEach(x => { state.room.hb[x.id] = Date.now(); });
+  if(m.type === 'pause' && m.text) state.room.waitNote = m.text;
+  if(m.type === 'play' || (m.type === 'pause' && !m.text && m.from !== roomMemberId())){ state.room.waitNote = ''; state.room.autoPaused = null; }
+  if(m.type === 'hb' || m.type === 'tick'){ if(m.type === 'tick' && m.state){ state.room.state = m.state; state.room.stateAt = Date.now(); } renderRoomBar(); return; }
   if(m.state){ state.room.state = m.state; state.room.stateAt = Date.now(); }
   const st = state.room.state || {};
   if(m.type === 'hello' || m.type === 'episode' || m.type === 'source'){
@@ -4007,7 +4040,7 @@ function handleRoomMsg(m){
         roomSetBuffering(true);
         state.pendingSeek = st.position || 0;
         openAnime(st.anime_id, st.ep);
-      } else if(!sameEp || (st.src && !sameSrc)){
+      } else if(!sameEp || (m.type === 'source' && m.from !== roomMemberId() && st.src && !sameSrc)){
         state.roomFollowing = true;
         roomSetBuffering(true);
         state.pendingSeek = st.position || 0;
@@ -4015,11 +4048,11 @@ function handleRoomMsg(m){
       }
     }
     // Уже на нужной серии (например, хозяин, создавший комнату) - сообщить, готово ли видео
-    if(m.type === 'hello' && !state.roomFollowing && !before) roomSetBuffering(!(videoEl.readyState >= 3));
+    if(m.type === 'hello' && !state.roomFollowing && !before) roomSetBuffering(!(videoEl.readyState >= 3 || !state.anime));
   }
   if(['play', 'pause', 'seek', 'hello', 'rate'].includes(m.type) && !state.roomFollowing){
     const want = roomExpectedPosition();
-    if(Math.abs((videoEl.currentTime || 0) - want) > 1.5) quietSeek(want);
+    if(Math.abs((videoEl.currentTime || 0) - want) > 1) quietSeek(want);
     if(st.rate && videoEl.playbackRate !== st.rate){ roomQuiet.ratechange++; videoEl.playbackRate = st.rate; }
   }
   if(m.type === 'join' && m.from !== roomMemberId()) toast(`${m.name} в комнате`);
@@ -4030,14 +4063,14 @@ function handleRoomMsg(m){
 
 // Играть, только если комната играет и никто не грузится
 function roomSyncPlayState(){
-  if(!state.room || !state.room.state || state.roomFollowing) return;
+  if(!state.room || !state.room.state || state.roomFollowing || videoEl.ended) return;
   const others = (state.room.members || []).filter(x => x.buffering && x.id !== roomMemberId());
   const shouldPlay = state.room.state.playing && !others.length && !state.room.buffering;
   if(shouldPlay && videoEl.paused && videoEl.readyState < 2){
     videoEl.addEventListener('canplay', roomSyncPlayState, { once: true });
   } else if(shouldPlay && videoEl.paused){
     const want = roomExpectedPosition();
-    if(Math.abs(videoEl.currentTime - want) > 1.5) quietSeek(want);
+    if(Math.abs(videoEl.currentTime - want) > 0.4) quietSeek(want + (state.roomSeekComp ?? 0.2));
     quietPlay();
   } else if(!shouldPlay && !videoEl.paused){
     quietPause();
@@ -4067,40 +4100,130 @@ function roomOnReady(){
 
 function roomSetRate(r){ if(Math.abs(videoEl.playbackRate - r) > 0.001){ roomQuiet.ratechange++; videoEl.playbackRate = r; } }
 
-// Раз в секунду: ведущий (первый готовый участник) каждые 5 с сообщает комнате своё время, остальные
-// подстраиваются под него. Малое расхождение (0,3-3 с) догоняется скоростью 0,93x / 1,07x без рывков,
-// большое - перемоткой.
+// Ведущий - хозяин комнаты, пока он на месте и не грузится; иначе первый готовый участник
+function roomLeaderId(){
+  const ready = (state.room?.members || []).filter(x => !x.buffering);
+  return (ready.find(x => x.id === state.room.host) || ready[0] || {}).id;
+}
+function roomIsLeader(){ return !state.room || roomLeaderId() === roomMemberId(); }
+
+// Участники, от которых давно не было пульса (каждый шлёт его раз в 2 с)
+function roomLaggers(){
+  const now = Date.now(), me = roomMemberId(), hb = state.room.hb || {};
+  return (state.room.members || []).filter(x => x.id !== me && !(state.room.ignore || new Set()).has(x.id)
+    && now - (hb[x.id] || now) > 6000);
+}
+function roomStopWaiting(){
+  state.room.ignore = new Set([...(state.room.ignore || []), ...roomLaggers().map(x => x.id)]);
+  renderRoomBar();
+}
+
+// Раз в секунду. Каждый шлёт пульс, ведущий - ещё и своё время (tick), остальные сверяются с ним. Плеер, который встал без события (завис, вкладка в фоне), отмечается как грузящийся; если
+// участник замолчал целиком, ведущий ставит комнату на паузу и ждёт его.
 function roomDriftCheck(){
   if(!state.room) return;
-  // Поток молчит дольше 25 с (сервер пингует каждые 15) - соединение зависло
   if(Date.now() - (state.room.lastMsg || 0) > 25000){ state.room.lastMsg = Date.now(); roomReconnect(); return; }
+  // Пульс шлётся всегда, пока страница жива, даже во время загрузки серии
+  const leader = roomIsLeader();
+  state.roomTickN = (state.roomTickN || 0) + 1;
+  if(state.roomTickN % 2 === 0){
+    const st0 = state.room.state || {};
+    if(leader && st0.playing && !videoEl.paused && !state.room.buffering && !state.roomFollowing) roomSend('tick', { position: videoEl.currentTime });
+    else roomSend('hb', {});
+  }
   if(!state.room.state || state.roomFollowing) return;
   const st = state.room.state;
   const base = st.rate || 1;
-  const others = (state.room.members || []).some(x => x.buffering);
-  if(!st.playing || others || videoEl.paused || videoEl.seeking){ roomSetRate(base); return; }
-  const leader = (state.room.members || []).find(x => !x.buffering);
-  if(leader && leader.id === roomMemberId()){
-    state.roomTickN = (state.roomTickN || 0) + 1;
-    if(state.roomTickN % 5 === 0) roomSend('tick', { position: videoEl.currentTime });
-    roomSetRate(base);
-    return;
+  const me = roomMemberId();
+  const others = (state.room.members || []).some(x => x.buffering && x.id !== me);
+
+  // Ведущий ждёт замолчавших: ставит комнату на паузу и снимает её, когда они вернулись
+  if(leader){
+    const lag = roomLaggers();
+    if(lag.length && st.playing){
+      state.room.autoPaused = lag.map(x => x.id);
+      const note = 'Ждём ' + lag.map(x => x.name).join(', ') + ' (плеер не отвечает)';
+      state.room.waitNote = note;
+      roomLocalState({ playing: false, position: videoEl.currentTime });
+      quietPause();
+      roomSend('pause', { ...roomPlaybackFields(), text: note });
+      renderRoomBar();
+      return;
+    }
+    if(!lag.length && state.room.autoPaused && !st.playing){
+      state.room.autoPaused = null;
+      state.room.waitNote = '';
+      roomLocalState({ playing: true, position: videoEl.currentTime });
+      roomSend('play', roomPlaybackFields());
+      roomSyncPlayState();
+      renderRoomBar();
+      return;
+    }
   }
-  const d = videoEl.currentTime - roomExpectedPosition();
-  if(Math.abs(d) > 3){ roomSetRate(base); quietSeek(roomExpectedPosition()); }
-  else if(Math.abs(d) > 0.3) roomSetRate(base * (d > 0 ? 0.93 : 1.07));
-  else if(Math.abs(d) < 0.1) roomSetRate(base);
+
+  // Плеер должен идти, а время стоит две проверки подряд - считаем, что грузимся
+  if(st.playing && !others && !videoEl.paused && !videoEl.seeking){
+    const t = videoEl.currentTime;
+    if(Math.abs(t - (state.roomLastT ?? -1)) < 0.05){ if(++state.roomStuck >= 2) roomSetBuffering(true); }
+    else { state.roomStuck = 0; if(state.room.buffering && videoEl.readyState >= 3) roomSetBuffering(false); }
+    state.roomLastT = t;
+  } else { state.roomStuck = 0; state.roomLastT = -1; }
+  if(state.room.buffering && videoEl.paused && videoEl.readyState >= 3 && !videoEl.seeking){ roomSetBuffering(false); roomSyncPlayState(); }
+  // Комната играет, а мой плеер стоит не по моей паузе (заморозка вкладки, браузер остановил) - запускаем
+  if(st.playing && !others && !state.room.buffering && videoEl.paused && Date.now() - (state.roomMyPauseAt || 0) > 1500) roomSyncPlayState();
+  // Плеер потерял загруженное (вкладку замораживали, поток оборвался) и сам не грузит - перезапускаем поток
+  // с общего времени
+  if(st.playing && !others && videoEl.paused && videoEl.readyState < 2 && state.streams?.length){
+    state.roomLowSince = state.roomLowSince || Date.now();
+    if(Date.now() - state.roomLowSince > 4000){
+      state.roomLowSince = 0;
+      state.pendingSeek = roomExpectedPosition();
+      startStreamPlayback();
+    }
+  } else state.roomLowSince = 0;
+
+  if(!st.playing || others || state.room.buffering || videoEl.paused || videoEl.seeking){ roomSetRate(base); return; }
+  if(leader){ roomSetRate(base); return; }
+  // Скорость не трогаем: её подстройка давала мерцание и треск звука. Расхождение больше 0,7 с исправляется
+  // перемоткой к ведущему (в пределах буфера это доли секунды), не чаще раза в 4 с
+  roomSetRate(base);
+  const want = roomExpectedPosition();
+  const d = videoEl.currentTime - want;
+  if(state.roomFixCheck && Date.now() - state.roomLastFix > 2500){
+    // Через 2,5 с после подгонки смотрим остаток и поправляем компенсацию на будущее
+    state.roomFixCheck = false;
+    if(Math.abs(d) < 0.8) state.roomSeekComp = Math.min(0.6, Math.max(0, (state.roomSeekComp ?? 0.2) - d * 0.6));
+  }
+  if(Math.abs(d) > 0.4 && Date.now() - (state.roomLastFix || 0) > 3000){
+    state.roomLastFix = Date.now();
+    state.roomFixCheck = true;
+    quietSeek(want + (state.roomSeekComp ?? 0.2));
+  }
 }
+
+// Вернулся на вкладку (после внешнего плеера, сворачивания) - сразу к общему времени
+document.addEventListener('resume', () => document.dispatchEvent(new Event('visibilitychange')));
+document.addEventListener('visibilitychange', () => {
+  if(document.hidden || !state.room) return;
+  state.room.lastMsg = Date.now();
+  roomSend('hb', {});
+  const want = roomExpectedPosition();
+  if(Math.abs(videoEl.currentTime - want) > 0.5) quietSeek(want);
+  roomSyncPlayState();
+});
 
 function renderRoomBar(note=''){
   const bar = document.getElementById('roomBar');
   if(!state.room){ bar.classList.add('hidden'); return; }
   const me = roomMemberId();
   const members = state.room.members || [];
+  const lagIds = new Set(roomLaggers().map(x => x.id));
   const waiting = members.filter(x => x.buffering).map(x => x.id === me ? 'тебя' : x.name);
+  if(!note && state.room.waitNote && !state.room.state?.playing) note = state.room.waitNote;
   bar.innerHTML = `<span>👥</span>${members.map(x => `<span class="room-chip${x.buffering ? ' wait' : ''}${x.id === me ? ' me' : ''}">
-      ${x.buffering ? '⏳' : '✓'} ${esc(x.name)}</span>`).join('')}
+      ${x.buffering || lagIds.has(x.id) ? '⏳' : '✓'} ${esc(x.name)}</span>`).join('')}
     ${note ? `<span class="room-wait">${esc(note)}</span>` : (waiting.length && state.room.state?.playing ? `<span class="room-wait">Ждём ${esc(waiting.join(', '))}…</span>` : '')}
+    ${lagIds.size && roomIsLeader() ? '<button type="button" onclick="roomStopWaiting()">Не ждать</button>' : ''}
     <button type="button" onclick="roomButton()">Ссылка</button><button type="button" onclick="leaveRoom()">Выйти</button>`;
   bar.classList.remove('hidden');
 }
@@ -4112,17 +4235,26 @@ videoEl.addEventListener('play', () => {
   roomLocalState({ playing: true, position: videoEl.currentTime });
   roomSend('play', roomPlaybackFields());
 });
+document.addEventListener('freeze', () => { state.roomFrozeAt = Date.now(); });
 videoEl.addEventListener('pause', () => {
   if(quietTake('pause') || !roomActive() || videoEl.ended) return;
-  roomLocalState({ playing: false, position: videoEl.currentTime });
-  roomSend('pause', roomPlaybackFields());
+  const at = Date.now(), pos = videoEl.currentTime;
+  state.roomMyPauseAt = at;
+  // Отправка с задержкой: если вкладку в это время свернули или заморозили, это не настоящая пауза
+  setTimeout(() => {
+    if(!state.room || document.hidden || (state.roomFrozeAt || 0) >= at - 100 || Date.now() - at > 3000) return;
+    if(!videoEl.paused) return;
+    roomLocalState({ playing: false, position: pos });
+    roomSend('pause', { ...roomPlaybackFields(), position: pos });
+  }, 300);
 });
 videoEl.addEventListener('seeked', () => {
   if(quietTake('seeked') || !roomActive()) return;
+  if(state.room.state && Math.abs(videoEl.currentTime - roomExpectedPosition()) < 1) return;
   roomLocalState({ position: videoEl.currentTime });
   roomSend('seek', { ...roomPlaybackFields(), playing: state.room.state?.playing ?? !videoEl.paused });
 });
-videoEl.addEventListener('ratechange', () => { if(!quietTake('ratechange') && roomActive()) roomSend('rate', roomPlaybackFields()); });
+videoEl.addEventListener('ratechange', () => { if(!quietTake('ratechange') && roomActive()) roomSend('rate', { rate: videoEl.playbackRate }); });
 // Подстройка скорости для синхронизации не показывается на кнопке скорости
 videoEl.addEventListener('ratechange', () => {
   if(state.room?.state?.rate) document.getElementById('cpSpeedBtn').textContent = state.room.state.rate + 'x';
@@ -4138,7 +4270,10 @@ videoEl.addEventListener('canplay', () => { if(state.room && state.room.bufferin
       state.roomLocalEpisode = true;
       state.roomForce = null;
       roomSetBuffering(true);
-      roomSend('episode', { ...roomPlaybackFields(), ep: String(ep), position: 0, playing: true, src: null, voice: null });
+      const sameEp = String(ep) === String(state.curEp);
+      if(sameEp) state.pendingSeek = videoEl.currentTime || 0;
+      roomSend('episode', { ...roomPlaybackFields(), ep: String(ep), position: sameEp ? (videoEl.currentTime || 0) : 0,
+        playing: sameEp ? !!state.room.state?.playing : true, src: null, voice: null });
     }
     return origPlayEpisode.apply(this, arguments);
   };
