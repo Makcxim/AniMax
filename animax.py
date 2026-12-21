@@ -1424,6 +1424,45 @@ def social_feed() -> dict:
 ROOM_TTL = 6 * 3600
 _rooms = {}
 _rooms_lock = threading.Lock()
+_rooms_saved_at = 0.0
+ROOMS_FILE = os.path.join(os.path.dirname(DATA_FILE), "rooms.json")
+
+
+def _clean_name(name) -> str:
+    """Имя участника видят все: только текст, без разметки, до 24 символов."""
+    name = re.sub(r"[<>\"'`&\\/=]", "", str(name or "")).strip()
+    return name[:24] or "Гость"
+
+
+def rooms_save() -> None:
+    """Комнаты переживают перезапуск сервера: сохраняется общее состояние, без участников и подписок."""
+    global _rooms_saved_at
+    with _rooms_lock:
+        data = {k: {"state": r["state"], "host": r["host"], "updated": r["updated"]} for k, r in _rooms.items()}
+    tmp = ROOMS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, ROOMS_FILE)
+    _rooms_saved_at = time.time()
+
+
+def rooms_load() -> None:
+    try:
+        with open(ROOMS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return
+    now = time.time()
+    for rid, r in data.items():
+        if now - r.get("updated", 0) > ROOM_TTL:
+            continue
+        st = dict(r.get("state") or {})
+        if st.get("playing") and st.get("at"):
+            st["position"] = st.get("position", 0) + (now - st["at"]) * st.get("rate", 1)
+        st["playing"] = False  # после перезапуска все стоят, пока кто-то не нажмёт плей
+        st["at"] = now
+        _rooms[rid] = {"id": rid, "state": st, "members": {}, "host": r.get("host"), "subs": [],
+                       "updated": r.get("updated", now), "cond": threading.Condition()}
 
 
 def _room_public(room: dict) -> dict:
@@ -1448,13 +1487,17 @@ def room_cleanup() -> None:
             del _rooms[rid]
 
 
-def room_create(state: dict, member: str, name: str) -> dict:
+def room_create(state: dict, member: str, name: str, rid: str = "") -> dict:
     room_cleanup()
-    rid = secrets.token_urlsafe(6)
+    # Владелец может пересоздать пропавшую комнату с прежним id - ссылка у друзей остаётся рабочей
+    if not re.fullmatch(r"[\w-]{6,16}", rid or "") or room_get(rid):
+        rid = secrets.token_urlsafe(6)
+    name = _clean_name(name)
     room = {"id": rid, "state": {**state, "at": time.time()}, "members": {member: {"name": name, "seen": time.time()}},
             "host": member, "subs": [], "updated": time.time(), "cond": threading.Condition()}
     with _rooms_lock:
         _rooms[rid] = room
+    rooms_save()
     return _room_public(room)
 
 
@@ -1466,7 +1509,8 @@ def room_get(rid: str):
 def room_event(rid: str, member: str, name: str, event: dict) -> dict:
     room = room_get(rid)
     if not room:
-        raise KeyError("комнаты нет или она закрыта")
+        raise LookupError("комнаты нет или она закрыта")
+    name = _clean_name(name)
     now = time.time()
     kind = event.get("type")
     with room["cond"]:
@@ -1477,7 +1521,7 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
         st["at"] = now
         buffering = bool(event.get("buffering")) if kind == "buffer" else prev.get("buffering", False)
         room["members"][member] = {"name": name, "seen": now, "buffering": buffering}
-        if kind in ("play", "pause", "seek", "episode", "source", "rate"):
+        if kind in ("play", "pause", "seek", "episode", "source", "rate", "tick"):
             for key in ("anime_id", "title", "poster", "ep", "src", "voice", "position", "rate"):
                 if key in event:
                     st[key] = event[key]
@@ -1492,6 +1536,8 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
         for q in room["subs"]:
             q.append(out)
         room["cond"].notify_all()
+    if kind not in ("buffer", "join", "leave", "tick") or now - _rooms_saved_at > 10:
+        rooms_save()
     return out
 
 
@@ -1501,6 +1547,7 @@ def room_stream(handler, rid: str, member: str, name: str) -> None:
     if not room:
         handler._send_json({"error": "комнаты нет или она закрыта"}, 404)
         return
+    name = _clean_name(name)
     q = []
     with room["cond"]:
         room["subs"].append(q)
@@ -1547,6 +1594,9 @@ def room_stream(handler, rid: str, member: str, name: str) -> None:
             room_event(rid, member, name, {"type": "leave"})
         except KeyError:
             pass
+
+
+rooms_load()
 
 
 def make_guest_token(rid: str) -> str:
@@ -1874,14 +1924,14 @@ class AnimeHandler(BaseHTTPRequestHandler):
         body = self._read_json_body()
         if rel == "/api/room" and not self._is_guest():
             room = room_create(body.get("state") or {}, str(body.get("member") or "owner")[:40],
-                               str(body.get("name") or "Хозяин")[:40])
+                               str(body.get("name") or "Хозяин")[:40], str(body.get("id") or ""))
             self._send_json(room)
             return
         if rel.startswith("/api/room/") and rel.endswith("/event"):
             rid = rel.split("/")[3]
             try:
                 out = room_event(rid, str(body.get("member") or "")[:40], str(body.get("name") or "Гость")[:40], body)
-            except KeyError as e:
+            except LookupError as e:
                 self._send_json({"error": str(e)}, 404)
                 return
             self._send_json({"ok": True, "state": out["state"]})

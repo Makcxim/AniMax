@@ -3872,7 +3872,34 @@ async function roomSend(type, extra={}){
   try{
     const res = await apiFetch('/room/' + encodeURIComponent(state.room.id) + '/event', { method: 'POST', body: JSON.stringify(body) });
     if(res.state){ state.room.state = res.state; state.room.stateAt = Date.now(); }
-  }catch(e){ toast('Комната: ' + e.message); }
+  }catch(e){
+    if(/комнаты нет/.test(e.message) && !state.me?.guest) roomRecreate();
+    else toast('Комната: ' + e.message);
+  }
+}
+
+// Комната пропала на сервере - хозяин поднимает её заново с тем же id, ссылка у друзей не меняется
+async function roomRecreate(){
+  if(!state.room || state.roomRecreating) return;
+  state.roomRecreating = true;
+  try{
+    const room = await apiFetch('/room', { method: 'POST', body: JSON.stringify({ id: state.room.id,
+      member: roomMemberId(), name: roomName(), state: { ...roomPlaybackFields(), playing: !videoEl.paused } }) });
+    joinRoom(room.id);
+    toast('Комната восстановлена');
+  }catch{}
+  finally{ state.roomRecreating = false; }
+}
+
+// Поток молчит - проверить, жива ли комната, и переподключиться
+async function roomReconnect(){
+  const id = state.room.id;
+  try{
+    const r = await fetch(API + '/room/' + encodeURIComponent(id), { credentials: 'same-origin' });
+    if(r.ok) joinRoom(id);
+    else if(!state.me?.guest) roomRecreate();
+    else renderRoomBar('Комната пропала, жду, пока хозяин её вернёт…');
+  }catch{ renderRoomBar('Нет связи с сервером, переподключаюсь…'); }
 }
 function roomPlaybackFields(){
   return { anime_id: state.anime?.id, title: state.anime?.russian || state.anime?.name || '', poster: state.anime?.poster || '',
@@ -3908,7 +3935,7 @@ function joinRoom(id){
   es.onerror = () => { if(state.room) renderRoomBar('Связь с комнатой пропала, переподключаюсь…'); };
   document.getElementById('cpRoomBtn').classList.add('on');
   clearInterval(state.roomDriftTimer);
-  state.roomDriftTimer = setInterval(roomDriftCheck, 4000);
+  state.roomDriftTimer = setInterval(roomDriftCheck, 1000);
   renderRoomBar();
 }
 function leaveRoom(silent=false){
@@ -4031,14 +4058,31 @@ function roomOnReady(){
   setTimeout(roomSyncPlayState, 200);
 }
 
+function roomSetRate(r){ if(Math.abs(videoEl.playbackRate - r) > 0.001){ roomQuiet.ratechange++; videoEl.playbackRate = r; } }
+
+// Раз в секунду: ведущий (первый готовый участник) каждые 5 с сообщает комнате своё время, остальные
+// подстраиваются под него. Малое расхождение (0,3-3 с) догоняется скоростью 0,93x / 1,07x без рывков,
+// большое - перемоткой.
 function roomDriftCheck(){
-  // Поток молчит дольше 40 с (сервер пингует каждые 15) - соединение зависло, переподключаемся
-  if(state.room && Date.now() - (state.room.lastMsg || 0) > 40000){ joinRoom(state.room.id); return; }
-  if(!state.room || !state.room.state || state.roomFollowing) return;
+  if(!state.room) return;
+  // Поток молчит дольше 25 с (сервер пингует каждые 15) - соединение зависло
+  if(Date.now() - (state.room.lastMsg || 0) > 25000){ state.room.lastMsg = Date.now(); roomReconnect(); return; }
+  if(!state.room.state || state.roomFollowing) return;
+  const st = state.room.state;
+  const base = st.rate || 1;
   const others = (state.room.members || []).some(x => x.buffering);
-  if(!state.room.state.playing || others || videoEl.paused || videoEl.seeking) return;
-  const want = roomExpectedPosition();
-  if(Math.abs(videoEl.currentTime - want) > 2) quietSeek(want);
+  if(!st.playing || others || videoEl.paused || videoEl.seeking){ roomSetRate(base); return; }
+  const leader = (state.room.members || []).find(x => !x.buffering);
+  if(leader && leader.id === roomMemberId()){
+    state.roomTickN = (state.roomTickN || 0) + 1;
+    if(state.roomTickN % 5 === 0) roomSend('tick', { position: videoEl.currentTime });
+    roomSetRate(base);
+    return;
+  }
+  const d = videoEl.currentTime - roomExpectedPosition();
+  if(Math.abs(d) > 3){ roomSetRate(base); quietSeek(roomExpectedPosition()); }
+  else if(Math.abs(d) > 0.3) roomSetRate(base * (d > 0 ? 0.93 : 1.07));
+  else if(Math.abs(d) < 0.1) roomSetRate(base);
 }
 
 function renderRoomBar(note=''){
@@ -4072,6 +4116,10 @@ videoEl.addEventListener('seeked', () => {
   roomSend('seek', { ...roomPlaybackFields(), playing: state.room.state?.playing ?? !videoEl.paused });
 });
 videoEl.addEventListener('ratechange', () => { if(!quietTake('ratechange') && roomActive()) roomSend('rate', roomPlaybackFields()); });
+// Подстройка скорости для синхронизации не показывается на кнопке скорости
+videoEl.addEventListener('ratechange', () => {
+  if(state.room?.state?.rate) document.getElementById('cpSpeedBtn').textContent = state.room.state.rate + 'x';
+});
 videoEl.addEventListener('waiting', () => { if(state.room && !videoEl.paused) roomSetBuffering(true); });
 videoEl.addEventListener('playing', () => { if(state.room && !state.roomFollowing) roomSetBuffering(false); });
 // Видео догрузилось, пока стоит на паузе (ждём других, перемотка) - я готов
