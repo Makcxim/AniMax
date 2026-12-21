@@ -11,6 +11,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
+  <img src="https://img.shields.io/badge/uv-managed-DE5FE9" alt="uv">
   <img src="https://img.shields.io/badge/frontend-1%20HTML%20file-7c5cff" alt="1 HTML file">
   <img src="https://img.shields.io/badge/RAM-%3C100%20MB-2ea043" alt="RAM">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT">
@@ -42,9 +43,8 @@
 
 ```sh
 git clone https://github.com/Makcxim/animax && cd animax
-python3.12 -m venv venv && venv/bin/pip install -r requirements.txt
 cp config.example.json config.json   # поменяйте пароль и upstreams
-venv/bin/python animax.py             # http://127.0.0.1:8790/anime/
+uv run animax.py                      # http://127.0.0.1:8790/anime/
 ```
 
 Или в Docker: `docker compose up -d` (конфиг монтируется из `./config.json`, данные - в `./data`).
@@ -106,7 +106,9 @@ venv/bin/python animax.py             # http://127.0.0.1:8790/anime/
 # Linux / macOS
 SERVER=me@my-server BIND=192.168.0.10 REMOTE_PORT=1091 tools/reverse-socks/reverse-socks.sh
 # Windows
-powershell -File toolseverse-sockseverse-socks.ps1 -Server me@my-server -Bind 192.168.0.10 -RemotePort 1091
+powershell -File tools
+everse-socks
+everse-socks.ps1 -Server me@my-server -Bind 192.168.0.10 -RemotePort 1091
 ```
 
 Прокси сервера не открытый: он принимает только ссылки, подписанные самим сервером (HMAC), и только после входа.
@@ -135,6 +137,7 @@ powershell -File toolseverse-sockseverse-socks.ps1 -Server me@my-server -Bind 
   вызывается: разбор Miruro и HiAnime перенесён из него на Python.
 - `static/index.html` - весь интерфейс, без сборки; hls.js с CDN.
 - Данные - один `data.json` с атомарной записью.
+- Зависимости и Python 3.12 ставит [uv](https://docs.astral.sh/uv/) по `pyproject.toml` и `uv.lock`.
 
 ## Планы
 

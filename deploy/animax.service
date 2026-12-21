@@ -7,7 +7,7 @@ After=network-online.target
 User=animax
 WorkingDirectory=/opt/animax
 Environment=ANIMAX_PASSWORD=смени-меня
-ExecStart=/opt/animax/venv/bin/python animax.py
+ExecStart=/usr/local/bin/uv run --frozen animax.py
 Restart=always
 RestartSec=3
 MemoryMax=200M

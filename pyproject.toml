@@ -1,0 +1,11 @@
+[project]
+name = "animax"
+version = "0.1.0"
+description = "Self-hosted anime streaming with Shikimori, RU/EN dubs and upstream proxies"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "anime-parsers-ru>=1.18",
+    "PySocks>=1.7",
+]

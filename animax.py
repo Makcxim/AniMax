@@ -779,6 +779,9 @@ class _ProxiedRequests:
         return _requests.post(url, **kw)
 
 
+_kodik_parsers = {}
+
+
 def kodik_call(fn):
     global KODIK_TOKEN
     last_err = None
@@ -792,7 +795,11 @@ def kodik_call(fn):
                     KODIK_TOKEN = KodikParser.get_token(proxy=proxy)
                     with open(KODIK_TOKEN_FILE, "w", encoding="utf-8") as f:
                         f.write(KODIK_TOKEN)
-                parser = KodikParser(token=KODIK_TOKEN, proxy=proxy, validate_token=False)
+                # Парсер живёт между вызовами: в нём кэш страниц плеера и адреса запроса ссылок,
+                # без него каждая серия заново скачивает плеер и его скрипт
+                parser = _kodik_parsers.get((proxy, KODIK_TOKEN))
+                if parser is None:
+                    parser = _kodik_parsers[(proxy, KODIK_TOKEN)] = KodikParser(token=KODIK_TOKEN, proxy=proxy, validate_token=False)
                 result = fn(parser)
             except Exception as e:
                 last_err = e
@@ -917,11 +924,17 @@ def kodik_find(meta):
     return {"ref": meta["id"], "voices": voices, "episodes": _eps_list(max(v["episodes"] for v in voices) or _aired(meta))}
 
 
+_kodik_search_cache = {}
+
+
 def kodik_src_stream(ref, ep, voice):
     res = kodik_stream(ref, ep, voice)
     res["iframe"] = None
     try:
-        for item in kodik_search(ref):
+        hit = _kodik_search_cache.get(ref)
+        if not hit or hit[1] < time.time():
+            hit = _kodik_search_cache[ref] = (kodik_search(ref), time.time() + 3600)
+        for item in hit[0]:
             if str(item.get("translation_id")) == str(voice) and item.get("link"):
                 res["iframe"] = f"{item['link']}?episode={ep}&only_episode=true"
                 break

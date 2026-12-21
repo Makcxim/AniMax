@@ -698,6 +698,9 @@ section{animation:fadeIn .22s ease}
   .toast{bottom:calc(var(--bnav-h) + 14px)}
   .kbd-hint{display:none}
 }
+.card{color:inherit;text-decoration:none;display:block}
+.pill-rw{background:transparent;border:none;color:var(--muted);padding:0 4px;font-size:14px;cursor:pointer;opacity:.6}
+.pill-rw.on{color:var(--accent);opacity:1;font-weight:700}
 </style>
 </head>
 <body>
@@ -1384,7 +1387,7 @@ function showTab(tab, fromHash=false){
   document.querySelectorAll('.nav button, .bottom-nav button').forEach(b=>{
     b.classList.toggle('active', b.dataset.tab === navTab);
   });
-  if(tab !== 'detail') stopPlayback();
+  if(tab !== 'detail') parkPlayback();
   if(!fromHash && tab !== 'row' && tab !== 'detail'){
     const targetHash = tab === 'home' ? '' : ('#' + tab);
     if(location.hash !== targetHash){
@@ -1470,6 +1473,11 @@ function handleHashChange(){
     else showTab('home', true);
     return;
   }
+  if(h.startsWith('#anime/')){
+    const [id, ep] = h.slice(7).split('/').map(decodeURIComponent);
+    if(!(state.tab === 'detail' && state.anime && String(state.anime.id) === id)) openAnime(id, ep || null, true);
+    return;
+  }
   if(h === '#social'){ showTab('social', true); return; }
   if(h === '#shiki'){ showTab('shiki', true); return; }
   if(h === '#favorites'){ showTab('favorites', true); return; }
@@ -1486,9 +1494,15 @@ function emptyStateHtml(icon, title, sub=''){
 
 // --- Cards ---
 function makeCard(item, opts={}){
-  const div = document.createElement('div');
+  // Карточка - ссылка #anime/ID: колесо мыши и Ctrl+клик открывают её в новой вкладке
+  const div = document.createElement('a');
   div.className = 'card';
-  div.onclick = () => openAnime(item.id, opts.startEp);
+  div.href = '#anime/' + encodeURIComponent(item.id) + (opts.startEp ? '/' + encodeURIComponent(opts.startEp) : '');
+  div.onclick = e => {
+    if(e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    openAnime(item.id, opts.startEp);
+  };
   const title = item.russian || item.title || item.name || 'Без названия';
   const relBadge = getReleaseBadge(item);
   const scoreTxt = formatScore(item.score);
@@ -1821,6 +1835,20 @@ async function toggleUseShikiFriends(checked){
   }
 }
 
+function getSocialRewatchers(){
+  try{ return new Set(JSON.parse(localStorage.getItem('anime_social_rewatch') || '[]')); }catch{ return new Set(); }
+}
+function toggleSocialRewatcher(nick){
+  const set = getSocialRewatchers();
+  set.has(nick) ? set.delete(nick) : set.add(nick);
+  localStorage.setItem('anime_social_rewatch', JSON.stringify([...set]));
+  renderSocial();
+}
+function toggleSocialAnons(checked){
+  localStorage.setItem('anime_social_hide_anons', checked ? '1' : '0');
+  renderSocial();
+}
+
 function renderSocialParticipantsPanel(){
   const panel = document.getElementById('socialParticipantsPanel');
   const s = getSocialSettings();
@@ -1853,8 +1881,13 @@ function renderSocialParticipantsPanel(){
   toggleLbl.className = 'toggle';
   toggleLbl.innerHTML = `<input type="checkbox" ${s.use_shiki_friends ? 'checked' : ''} onchange="toggleUseShikiFriends(this.checked)"> Подтягивать друзей с Shikimori`;
 
+  const anonsLbl = document.createElement('label');
+  anonsLbl.className = 'toggle';
+  anonsLbl.innerHTML = `<input type="checkbox" ${localStorage.getItem('anime_social_hide_anons') !== '0' ? 'checked' : ''} onchange="toggleSocialAnons(this.checked)"> Без анонсов`;
+
   topRow.appendChild(meBox);
   topRow.appendChild(toggleLbl);
+  topRow.appendChild(anonsLbl);
   panel.appendChild(topRow);
 
   // Bottom row: participant chips + "+ Добавить"
@@ -1867,7 +1900,9 @@ function renderSocialParticipantsPanel(){
     pill.className = 'user-pill' + (active ? ' active' : '');
     pill.onclick = () => toggleSocialUser(u.nick);
     const rmBtn = u.me ? '' : `<button type="button" class="pill-rm" title="Убрать" onclick="event.stopPropagation();removeFriend(${jsa(u.nick)}, ${jsa(u.from || 'shikimori')})">✕</button>`;
-    pill.innerHTML = `<img src="${esc(u.avatar||'')}" alt=""><span>${esc(u.nick)}</span>${u.me ? '<span class="me-tag">я</span>' : ''}${rmBtn}`;
+    const rw = getSocialRewatchers().has(u.nick);
+    const rwBtn = `<button type="button" class="pill-rw${rw ? ' on' : ''}" title="${rw ? 'Готов пересмотреть просмотренное (выключить)' : 'Готов пересмотреть просмотренное'}" onclick="event.stopPropagation();toggleSocialRewatcher(${jsa(u.nick)})">↻</button>`;
+    pill.innerHTML = `<img src="${esc(u.avatar||'')}" alt=""><span>${esc(u.nick)}</span>${u.me ? '<span class="me-tag">я</span>' : ''}${rwBtn}${rmBtn}`;
     bar.appendChild(pill);
   });
 
@@ -1906,21 +1941,29 @@ function renderSocial(){
   const selUsers = soc.users.filter(u => state.socialSelected.has(u.nick));
   const selFriends = selUsers.filter(u => u.nick !== meNick);
   const f = state.socialFilter;
+  // "Хочет": в планах или пересматривает. Участник с отметкой "готов пересмотреть" хочет и то, что уже видел
+  const rewatchers = getSocialRewatchers();
+  const wants = (nick, r) => r && (r.status === 'planned' || r.status === 'rewatching' || (r.status === 'completed' && rewatchers.has(nick)));
+  const hideAnons = localStorage.getItem('anime_social_hide_anons') !== '0';
 
   const filtered = (soc.items || []).filter(item => {
+    if(hideAnons && item.status === 'anons') return false;
     const rates = item.rates || {};
     const myRate = rates[meNick];
     const friendRates = selFriends.map(u => rates[u.nick]).filter(Boolean);
     const allSelRates = selUsers.map(u => rates[u.nick]).filter(Boolean);
 
     if(f === 'both_planned'){
-      return allSelRates.filter(r => r.status === 'planned').length >= 2;
+      // Хотят хотя бы двое, и никто из тех, кто пересматривать не готов, это уже не видел
+      const wanting = selUsers.filter(u => wants(u.nick, rates[u.nick])).length;
+      const seenByOthers = selUsers.some(u => rates[u.nick]?.status === 'completed' && !rewatchers.has(u.nick));
+      return wanting >= 2 && !seenByOthers;
     }
     if(f === 'friend_done_i_want'){
-      return myRate?.status === 'planned' && friendRates.some(r => r.status === 'completed');
+      return wants(meNick, myRate) && myRate.status !== 'completed' && friendRates.some(r => r.status === 'completed');
     }
     if(f === 'i_done_friend_wants'){
-      return myRate?.status === 'completed' && friendRates.some(r => r.status === 'planned');
+      return myRate?.status === 'completed' && selFriends.some(u => wants(u.nick, rates[u.nick]) && rates[u.nick].status !== 'completed');
     }
     if(f === 'only_me'){
       return Boolean(myRate) && friendRates.length === 0;
@@ -2108,8 +2151,28 @@ function getFirstUnwatchedEp(){
   return state.episodes[0];
 }
 
-async function openAnime(id, explicitEp=null){
+// Уход со страницы аниме не выгружает видео: плеер встаёт на паузу и держит буфер 15 минут
+// (защита от переполнения памяти), возврат к той же серии продолжает без перезагрузки
+const PARK_MS = 15 * 60 * 1000;
+function parkPlayback(){
+  if(!state.hls && !videoEl.currentSrc) return;
+  if(state.parkTimer) return;
+  videoEl.pause();
+  state.parkTimer = setTimeout(() => { state.parkTimer = null; stopPlayback(); }, PARK_MS);
+}
+function unparkPlayback(){
+  clearTimeout(state.parkTimer);
+  state.parkTimer = null;
+}
+
+async function openAnime(id, explicitEp=null, fromHash=false){
+  const target = '#anime/' + encodeURIComponent(id) + (explicitEp ? '/' + encodeURIComponent(explicitEp) : '');
+  if(!fromHash && location.hash !== target) history.pushState(null, '', target);
+  const sameAnime = state.parkTimer && state.anime && String(state.anime.id) === String(id)
+    && (!explicitEp || String(explicitEp) === String(state.curEp));
+  unparkPlayback();
   showTab('detail', true);
+  if(sameAnime) return;
   stopPlayback();
   resetSkips();
   state.playToken++;
@@ -2616,9 +2679,7 @@ async function tryCandidate(idx, token){
   setRouteBadge(`Запрос ${state.sourceTitles[cand.src] || cand.src}...`, 'warn');
 
   try{
-    const res = await apiFetch(
-      `/watch/stream?src=${encodeURIComponent(cand.src)}&shikimori_id=${encodeURIComponent(state.anime.id)}&ep=${encodeURIComponent(state.curEp)}&voice=${encodeURIComponent(cand.voice || '')}`
-    );
+    const res = await fetchStream(cand.src, state.anime.id, state.curEp, cand.voice || '');
     if(token !== state.playToken) return;
     state.streams = res.streams || [];
     state.iframeUrl = res.iframe || null;
@@ -2659,6 +2720,30 @@ async function tryCandidate(idx, token){
     reportSource(cand.src, false);
     tryCandidate(idx + 1, token);
   }
+}
+
+// Ссылки на следующую серию запрашиваются заранее, пока идёт текущая: переключение не ждёт сервер
+// (у Kodik это 3-5 с). Заготовка живёт 20 минут - ссылки источников со временем протухают.
+const streamPrefetch = new Map();
+function streamKey(src, id, ep, voice){ return [src, id, ep, voice].join('|'); }
+function fetchStream(src, id, ep, voice){
+  const key = streamKey(src, id, ep, voice);
+  const hit = streamPrefetch.get(key);
+  streamPrefetch.delete(key);
+  if(hit && Date.now() - hit.at < 20 * 60 * 1000) return hit.promise;
+  return apiFetch(`/watch/stream?src=${encodeURIComponent(src)}&shikimori_id=${encodeURIComponent(id)}&ep=${encodeURIComponent(ep)}&voice=${encodeURIComponent(voice)}`);
+}
+function prefetchNextEpisode(){
+  if(!state.anime || !state.activeSource) return;
+  const idx = state.episodes.findIndex(e => String(e) === String(state.curEp));
+  const next = state.episodes[idx + 1];
+  const cand = (state.autoCandidates || [])[state.autoCandidateIdx || 0];
+  if(next === undefined || !cand || !sourceHasEp(state.sourceData[cand.src], next)) return;
+  const key = streamKey(cand.src, state.anime.id, String(next), cand.voice || '');
+  if(streamPrefetch.has(key)) return;
+  const promise = apiFetch(`/watch/stream?src=${encodeURIComponent(cand.src)}&shikimori_id=${encodeURIComponent(state.anime.id)}&ep=${encodeURIComponent(next)}&voice=${encodeURIComponent(cand.voice || '')}`);
+  promise.catch(() => streamPrefetch.delete(key));
+  streamPrefetch.set(key, { at: Date.now(), promise });
 }
 
 function reportSource(src, ok){
@@ -2799,6 +2884,8 @@ function tryRouteIndex(st, chain, idx, token){
     applySavedVolume();
     v.play().catch(()=>{});
     startProgressSaver();
+    clearTimeout(state.prefetchTimer);
+    state.prefetchTimer = setTimeout(prefetchNextEpisode, 20000);
   };
 
   if(st.subtitle && st.subtitle[route]){
