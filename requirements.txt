@@ -1,0 +1,2 @@
+anime-parsers-ru>=1.18
+PySocks>=1.7

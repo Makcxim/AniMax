@@ -1,0 +1,8 @@
+anime.example.com {
+    handle /anime* {
+        reverse_proxy 127.0.0.1:8790 {
+            # видео идёт потоком, без буферизации
+            flush_interval -1
+        }
+    }
+}

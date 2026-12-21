@@ -1,0 +1,1757 @@
+#!/usr/bin/env python3
+import base64
+import gzip
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import re
+import secrets
+import socket
+import ssl
+import struct
+import tempfile
+import threading
+import time
+import urllib.parse
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import requests as _requests
+from anime_parsers_ru import KodikParser, parser_kodik
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+INDEX_FILE = os.path.join(STATIC_DIR, "index.html")
+
+
+def load_config() -> dict:
+    """config.json (путь - ANIMAX_CONFIG) и переменные окружения поверх него."""
+    path = os.environ.get("ANIMAX_CONFIG") or os.path.join(BASE_DIR, "config.json")
+    cfg = {}
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    env = {
+        "host": os.environ.get("ANIMAX_HOST"),
+        "port": os.environ.get("ANIMAX_PORT"),
+        "base_path": os.environ.get("ANIMAX_BASE_PATH"),
+        "data_dir": os.environ.get("ANIMAX_DATA_DIR"),
+        "password": os.environ.get("ANIMAX_PASSWORD") or os.environ.get("ANIME_PASSWORD"),
+        "shikimori_nick": os.environ.get("ANIMAX_SHIKIMORI_NICK"),
+    }
+    cfg.update({k: v for k, v in env.items() if v is not None})
+    return cfg
+
+
+CONFIG = load_config()
+HOST = CONFIG.get("host", "127.0.0.1")
+PORT = int(CONFIG.get("port", 8790))
+PREFIX = "/" + str(CONFIG.get("base_path", "/anime")).strip("/") if str(CONFIG.get("base_path", "/anime")).strip("/") else ""
+DEFAULT_NICK = CONFIG.get("shikimori_nick", "")
+DATA_DIR = os.path.abspath(CONFIG.get("data_dir") or os.path.join(BASE_DIR, "data"))
+os.makedirs(DATA_DIR, exist_ok=True)
+DATA_FILE = os.path.join(DATA_DIR, "data.json")
+SECRET_FILE = os.path.join(DATA_DIR, ".secret")
+
+ANIME_PASSWORD = CONFIG.get("password", "")
+KODIK_TOKEN_FILE = os.path.join(DATA_DIR, "kodik.token")
+KODIK_TOKEN = os.environ.get("KODIK_TOKEN") or (open(KODIK_TOKEN_FILE, encoding="utf-8").read().strip() if os.path.exists(KODIK_TOKEN_FILE) else "")
+
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+SHIKI_BASE = "https://shikimori.io"
+ANILIBRIA_BASE = "https://anilibria.top/api/v1"
+MIRURO_BASE = "https://miruro.cx"
+KODIK_BASE = "https://kodik-api.com"
+
+# Выходы сервера для запросов к источникам и потоков: прямой и SOCKS5 (VPN, домашний IP и т.п.).
+# Порядок в конфиге = порядок перебора. "direct" занят браузером зрителя.
+EXITS = CONFIG.get("exits") or [{"id": "server", "label": "Сервер", "socks": None}]
+
+
+def _socks_addr(value):
+    if not value:
+        return None
+    host, _, port = str(value).rpartition(":")
+    return (host or "127.0.0.1", int(port))
+
+
+SOCKS_PROXIES = {e["id"]: _socks_addr(e.get("socks")) for e in EXITS}
+ROUTE_ORDER = [e["id"] for e in EXITS]
+ROUTE_TTL = 86400  # 24 hours
+
+_route_lock = threading.Lock()
+_domain_routes = {}  # domain -> (via, expires_ts)
+
+_data_lock = threading.Lock()
+
+
+def load_or_create_secret() -> bytes:
+    if os.path.exists(SECRET_FILE):
+        with open(SECRET_FILE, "r", encoding="utf-8") as f:
+            val = f.read().strip()
+            if val:
+                return val.encode("utf-8")
+    val = secrets.token_hex(32)
+    fd, tmp = tempfile.mkstemp(dir=DATA_DIR, prefix=".secret.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(val)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, SECRET_FILE)
+    except Exception:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    return val.encode("utf-8")
+
+
+SECRET_KEY = load_or_create_secret()
+
+
+def default_data() -> dict:
+    return {
+        "favorites": [],
+        "playlists": {},
+        "history": {},
+        "watched": {},
+        "settings": {"shikimori_nick": DEFAULT_NICK},
+    }
+
+
+def load_data() -> dict:
+    with _data_lock:
+        if not os.path.exists(DATA_FILE):
+            return default_data()
+        try:
+            with open(DATA_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            base = default_data()
+            for k, v in base.items():
+                if k not in d or not isinstance(d[k], type(v)):
+                    d[k] = v
+            return d
+        except Exception:
+            return default_data()
+
+
+def save_data(data: dict) -> None:
+    with _data_lock:
+        fd, tmp = tempfile.mkstemp(dir=DATA_DIR, prefix=".data.", suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, DATA_FILE)
+        except Exception:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+
+
+# --- Auth & HMAC ---
+
+def make_session_token() -> str:
+    payload = f"ok:{int(time.time())}"
+    sig = hmac.new(SECRET_KEY, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def verify_session_token(token: str) -> bool:
+    if not token or "." not in token:
+        return False
+    payload, sig = token.rsplit(".", 1)
+    expected = hmac.new(SECRET_KEY, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected)
+
+
+def sign_proxy_url(url: str, headers: dict, via: str) -> str:
+    clean_headers = {
+        k: v for k, v in (headers or {}).items()
+        if k.lower() in ("referer", "origin", "user-agent") and v
+    }
+    obj = {"u": url, "h": clean_headers, "v": via}
+    raw = json.dumps(obj, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    p = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    sig = hmac.new(SECRET_KEY, p.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+    return f"{PREFIX}/api/proxy?p={p}&s={sig}"
+
+
+def verify_proxy_params(p: str, s: str):
+    if not p or not s:
+        return None
+    expected = hmac.new(SECRET_KEY, p.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+    if not hmac.compare_digest(s, expected):
+        return None
+    pad = "=" * (-len(p) % 4)
+    try:
+        obj = json.loads(base64.urlsafe_b64decode(p + pad).decode("utf-8"))
+        if not isinstance(obj, dict) or "u" not in obj:
+            return None
+        return obj
+    except Exception:
+        return None
+
+
+def make_all_routes(url: str, headers: dict) -> dict:
+    routes = {"direct": url}
+    for via in ROUTE_ORDER:
+        routes[via] = sign_proxy_url(url, headers, via)
+    return routes
+
+
+# --- SOCKS5 + TLS HTTP client ---
+
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("SOCKS5 connection closed unexpectedly")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def socks5_connect(proxy_host: str, proxy_port: int, target_host: str, target_port: int, timeout: float) -> socket.socket:
+    sock = socket.create_connection((proxy_host, proxy_port), timeout=timeout)
+    sock.settimeout(timeout)
+    try:
+        # Greeting: VER=5, NMETHODS=1, METHOD=0 (no auth)
+        sock.sendall(b"\x05\x01\x00")
+        resp = _recv_exact(sock, 2)
+        if resp != b"\x05\x00":
+            raise ConnectionError(f"SOCKS5 auth failed: {resp!r}")
+
+        # CONNECT with ATYP=3 (domain name resolved by proxy)
+        host_bytes = target_host.encode("idna")
+        if len(host_bytes) > 255:
+            raise ValueError("Host name too long for SOCKS5")
+        req = b"\x05\x01\x00\x03" + bytes([len(host_bytes)]) + host_bytes + struct.pack("!H", target_port)
+        sock.sendall(req)
+
+        hdr = _recv_exact(sock, 4)
+        if hdr[0] != 5 or hdr[1] != 0:
+            raise ConnectionError(f"SOCKS5 connect error code: {hdr[1]}")
+        atyp = hdr[3]
+        if atyp == 1:
+            _recv_exact(sock, 4 + 2)
+        elif atyp == 3:
+            alen = _recv_exact(sock, 1)[0]
+            _recv_exact(sock, alen + 2)
+        elif atyp == 4:
+            _recv_exact(sock, 16 + 2)
+        else:
+            raise ConnectionError(f"SOCKS5 unknown ATYP: {atyp}")
+        return sock
+    except Exception:
+        sock.close()
+        raise
+
+
+class RoutedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host, port=None, timeout=15, via=None, use_ssl=False):
+        super().__init__(host, port=port, timeout=timeout)
+        self.via = via
+        self.use_ssl = use_ssl
+
+    def connect(self):
+        port = self.port or (443 if self.use_ssl else 80)
+        proxy = SOCKS_PROXIES.get(self.via)
+        if proxy:
+            sock = socks5_connect(proxy[0], proxy[1], self.host, port, self.timeout)
+        else:
+            sock = socket.create_connection((self.host, port), timeout=self.timeout)
+            sock.settimeout(self.timeout)
+        if self.use_ssl:
+            ctx = ssl.create_default_context()
+            sock = ctx.wrap_socket(sock, server_hostname=self.host)
+        self.sock = sock
+
+
+def get_route_order_for_domain(domain: str) -> list:
+    now = time.time()
+    with _route_lock:
+        entry = _domain_routes.get(domain)
+        if entry and entry[1] > now:
+            preferred = entry[0]
+            return [preferred] + [r for r in ROUTE_ORDER if r != preferred]
+    return list(ROUTE_ORDER)
+
+
+def remember_route_for_domain(domain: str, via: str) -> None:
+    with _route_lock:
+        _domain_routes[domain] = (via, time.time() + ROUTE_TTL)
+
+
+def open_http_stream(url: str, headers: dict = None, via: str = None, timeout: float = 15, max_redirects: int = 5):
+    cur_url = url
+    req_headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
+    if headers:
+        req_headers.update(headers)
+
+    for _ in range(max_redirects + 1):
+        parsed = urllib.parse.urlsplit(cur_url)
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https"):
+            raise ValueError(f"Unsupported scheme: {scheme}")
+        host = parsed.hostname
+        port = parsed.port or (443 if scheme == "https" else 80)
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+
+        conn = RoutedHTTPConnection(host, port=port, timeout=timeout, via=via, use_ssl=(scheme == "https"))
+        try:
+            conn.request("GET", path, headers=req_headers)
+            resp = conn.getresponse()
+        except Exception:
+            conn.close()
+            raise
+
+        if resp.status in (301, 302, 303, 307, 308):
+            loc = resp.getheader("Location")
+            resp.read()
+            conn.close()
+            if not loc:
+                raise ConnectionError(f"Redirect {resp.status} without Location")
+            cur_url = urllib.parse.urljoin(cur_url, loc)
+            continue
+
+        return conn, resp, cur_url
+
+    raise ConnectionError("Too many redirects")
+
+
+def fetch_bytes(url: str, headers: dict = None, via: str = None, timeout: float = 12):
+    parsed = urllib.parse.urlsplit(url)
+    domain = (parsed.hostname or "").lower()
+    routes = [via] if via in SOCKS_PROXIES else get_route_order_for_domain(domain)
+    last_err = None
+    req_headers = {"Accept-Encoding": "gzip"}
+    if headers:
+        req_headers.update(headers)
+
+    for r in routes:
+        conn = None
+        try:
+            conn, resp, final_url = open_http_stream(url, headers=req_headers, via=r, timeout=timeout)
+            status = resp.status
+            raw = resp.read()
+            ce = (resp.getheader("Content-Encoding") or "").lower()
+            conn.close()
+            conn = None
+            if ce == "gzip":
+                raw = gzip.decompress(raw)
+            if 200 <= status < 300:
+                if b"<title>Just a moment" in raw[:4096]:
+                    last_err = ConnectionError(f"Cloudflare challenge via {r}")
+                    continue
+                remember_route_for_domain(domain, r)
+                return raw, final_url, r
+            last_err = ConnectionError(f"HTTP {status} from {url} via {r}")
+        except Exception as e:
+            last_err = e
+            if conn:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    raise last_err or ConnectionError(f"Failed to fetch {url}")
+
+
+def fetch_text(url: str, headers: dict = None, via: str = None, timeout: float = 12):
+    raw, final_url, used_via = fetch_bytes(url, headers=headers, via=via, timeout=timeout)
+    return raw.decode("utf-8", errors="replace"), final_url, used_via
+
+
+def fetch_json(url: str, headers: dict = None, via: str = None, timeout: float = 12):
+    text, final_url, used_via = fetch_text(url, headers=headers, via=via, timeout=timeout)
+    return json.loads(text), final_url, used_via
+
+
+# --- M3U8 Rewriter ---
+
+def rewrite_m3u8(content: str, base_url: str, headers: dict, via: str) -> str:
+    out_lines = []
+    uri_re = re.compile(r'URI="([^"]+)"')
+    for line in content.splitlines():
+        s = line.strip()
+        if not s:
+            out_lines.append(line)
+            continue
+        if s.startswith("#"):
+            if 'URI="' in s:
+                def _repl(m):
+                    abs_u = urllib.parse.urljoin(base_url, m.group(1))
+                    return f'URI="{sign_proxy_url(abs_u, headers, via)}"'
+                out_lines.append(uri_re.sub(_repl, line))
+            else:
+                out_lines.append(line)
+        else:
+            abs_u = urllib.parse.urljoin(base_url, s)
+            out_lines.append(sign_proxy_url(abs_u, headers, via))
+    return "\n".join(out_lines) + "\n"
+
+
+# --- Source 1: Shikimori ---
+
+def shiki_search(query: str) -> list:
+    url = f"{SHIKI_BASE}/api/animes?search={urllib.parse.quote(query)}&limit=18&order=popularity"
+    items, _, _ = fetch_json(url, headers={"User-Agent": "PersonalAnimeWeb/1.0"})
+    res = []
+    for a in items:
+        img = (a.get("image") or {}).get("original") or (a.get("image") or {}).get("preview") or ""
+        if img.startswith("/"):
+            img = SHIKI_BASE + img
+        aired = a.get("aired_on") or ""
+        res.append({
+            "id": str(a.get("id")),
+            "name": a.get("name") or "",
+            "russian": a.get("russian") or a.get("name") or "",
+            "poster": img,
+            "score": a.get("score") or "",
+            "year": aired[:4] if aired else "",
+            "episodes": a.get("episodes") or a.get("episodes_aired") or 0,
+            "episodes_aired": a.get("episodes_aired") or 0,
+            "status": a.get("status") or "",
+            "kind": a.get("kind") or "",
+        })
+    return res
+
+
+def shiki_anime_detail(shiki_id: str) -> dict:
+    url = f"{SHIKI_BASE}/api/animes/{urllib.parse.quote(str(shiki_id))}"
+    a, _, _ = fetch_json(url, headers={"User-Agent": "PersonalAnimeWeb/1.0"})
+    img = (a.get("image") or {}).get("original") or ""
+    if img.startswith("/"):
+        img = SHIKI_BASE + img
+    desc = a.get("description") or ""
+    desc = re.sub(r"\[/?[^\]]+\]", "", desc).strip()
+    genres = [g.get("russian") or g.get("name") for g in (a.get("genres") or [])]
+    aired = a.get("aired_on") or ""
+    return {
+        "id": str(a.get("id")),
+        "mal_id": str(a.get("id")),
+        "name": a.get("name") or "",
+        "russian": a.get("russian") or a.get("name") or "",
+        "english": (a.get("english") or [None])[0] or a.get("name") or "",
+        "poster": img,
+        "score": a.get("score") or "",
+        "year": aired[:4] if aired else "",
+        "episodes": a.get("episodes") or a.get("episodes_aired") or 0,
+        "episodes_aired": a.get("episodes_aired") or 0,
+        "status": a.get("status") or "",
+        "kind": a.get("kind") or "",
+        "genres": genres,
+        "description": desc,
+    }
+
+
+def shiki_user_list(nick: str) -> dict:
+    grouped = {"watching": [], "rewatching": [], "planned": [], "on_hold": [], "completed": [], "dropped": []}
+    for r in shiki_rates(shiki_user(nick)["id"]):
+        st = r.get("status") or "planned"
+        card = shiki_card(r.get("anime") or {})
+        grouped.setdefault(st, []).append({
+            **card,
+            "score": r.get("score") or card["score"],
+            "episodes_watched": r.get("episodes") or 0,
+            "episodes_total": card["episodes"] or card["episodes_aired"],
+            "aired_status": card["status"],
+            "status": st,
+        })
+    return grouped
+
+
+# --- Source 2: Miruro (1:1 port of ani-cli 5.2.4) ---
+
+def miruro_search(query: str) -> list:
+    url = f"{MIRURO_BASE}/search?q={urllib.parse.quote(query)}"
+    page, _, _ = fetch_text(url)
+    m = re.search(r"items:\[(.*?)\],entityItems:", page, re.S)
+    if not m:
+        return []
+    raw_items = m.group(1)
+    chunks = re.split(r'\},\{id:"', raw_items)
+    results = []
+    for idx, ch in enumerate(chunks):
+        if idx > 0:
+            ch = '{id:"' + ch
+        if not ch.endswith("}"):
+            ch = ch + "}"
+        m_id = re.search(r'^\{id:"([^"]+)"', ch)
+        if not m_id:
+            continue
+        show_id = m_id.group(1)
+        m_ext = re.search(r"external_ids:\{(.*?)\},title:\{(.*?)\},format:", ch, re.S)
+        if not m_ext:
+            continue
+        ext_str, title_str = m_ext.group(1), m_ext.group(2)
+        m_mal = re.search(r'mal:\["([^"]+)"\]', ext_str)
+        m_al = re.search(r'anilist:\["([^"]+)"\]', ext_str)
+        m_eng = re.search(r'english:"([^"]+)"', title_str)
+        m_rom = re.search(r'romaji:"([^"]*)"', title_str)
+        title = (m_eng.group(1) if m_eng else "") or (m_rom.group(1) if m_rom else "")
+        results.append({
+            "show_id": show_id,
+            "mal_id": m_mal.group(1) if m_mal else "",
+            "anilist_id": m_al.group(1) if m_al else "",
+            "title": title,
+        })
+    return results
+
+
+def miruro_episodes(show_id: str) -> list:
+    url = f"{MIRURO_BASE}/watch/{urllib.parse.quote(show_id)}/x?ep=1"
+    page, _, _ = fetch_text(url)
+    nums = set()
+    for m in re.finditer(r'(?:[,{;]number:|\.number=)([0-9]+(?:\.[0-9]+)?)', page):
+        nums.add(m.group(1))
+    return sorted(nums, key=lambda x: float(x))
+
+
+def miruro_m3u8(playlist: str, base_url: str) -> tuple:
+    if "#EXTM3U" not in playlist:
+        return [], ""
+    lines = [l.rstrip("\r") for l in playlist.splitlines()]
+    audio_url = ""
+    first_audio = ""
+    for line in lines:
+        if line.startswith("#EXT-X-MEDIA:") and "TYPE=AUDIO" in line:
+            m_uri = re.search(r'URI="([^"]*)"', line)
+            if m_uri:
+                u = urllib.parse.urljoin(base_url, m_uri.group(1))
+                if not first_audio:
+                    first_audio = u
+                if "DEFAULT=YES" in line:
+                    audio_url = u
+                    break
+    if not audio_url:
+        audio_url = first_audio
+
+    variants = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("#EXT-X-STREAM-INF:"):
+            m_res = re.search(r"RESOLUTION=[0-9]+x([0-9]+)", line)
+            q = f"{m_res.group(1)}p" if m_res else "default"
+            j = i + 1
+            while j < len(lines) and (not lines[j].strip() or lines[j].startswith("#")):
+                j += 1
+            if j < len(lines):
+                u = urllib.parse.urljoin(base_url, lines[j].strip())
+                variants.append((q, u))
+            i = j + 1
+        else:
+            i += 1
+    if not variants:
+        variants = [("default", base_url)]
+
+    def _q_key(item):
+        m = re.match(r"(\d+)", item[0])
+        return int(m.group(1)) if m else 0
+
+    variants.sort(key=_q_key, reverse=True)
+    return variants, audio_url
+
+
+def miruro_media(show_id: str, ep: str, mode: str = "sub") -> list:
+    url = f"{MIRURO_BASE}/watch/{urllib.parse.quote(show_id)}/x?ep={urllib.parse.quote(str(ep))}"
+    page, _, _ = fetch_text(url)
+    idx_tracks = page.find("tracks:[")
+    if idx_tracks == -1:
+        return []
+    hoisted = page[:idx_tracks]
+    m_tracks = re.search(r"tracks:\[(.*?)\],config:", page[idx_tracks:], re.S)
+    if not m_tracks:
+        return []
+    tracks_raw = m_tracks.group(1)
+    wanted = ["dub"] if mode == "dub" else ["ssub", "sub"]
+    results = []
+
+    for kind in wanted:
+        marker = f'{{track:"{kind}"'
+        pos = tracks_raw.find(marker)
+        if pos == -1:
+            continue
+        next_pos = tracks_raw.find('{track:"', pos + len(marker))
+        track_chunk = tracks_raw[pos:next_pos] if next_pos != -1 else tracks_raw[pos:]
+
+        prov_chunks = re.split(r'(?=\{provider:")', track_chunk)
+        for prov in prov_chunks:
+            if not prov.startswith('{provider:"'):
+                continue
+            sub_link = ""
+            sub_candidates = []
+            for sm in re.finditer(r'\{[^{}]*(?:language:"(?:en(?:-[^"]+|g)?|[Ee]nglish)"|label:"[Ee]nglish[^"]*")[^}]*\}', prov):
+                block = sm.group(0)
+                fm = re.search(r'file:"([^"]*)"', block)
+                if fm:
+                    is_def = bool(re.search(r'[,{]default:true[,}]', block))
+                    sub_candidates.append((is_def, fm.group(1)))
+            if not sub_candidates:
+                vm = re.search(r'subtitles:([a-z])[,}]', prov)
+                if vm:
+                    vname = vm.group(1)
+                    for sm in re.finditer(rf'{re.escape(vname)}\[\d+\]=\{{language:"en[^;]*', hoisted):
+                        block = sm.group(0)
+                        fm = re.search(r'file:"([^"]*)"', block)
+                        if fm:
+                            is_def = bool(re.search(r'[,{]default:true[,}]', block))
+                            sub_candidates.append((is_def, fm.group(1)))
+            if sub_candidates:
+                defaults = [u for is_def, u in sub_candidates if is_def]
+                sub_link = defaults[-1] if defaults else sub_candidates[0][1]
+
+            srv_chunks = re.split(r'(?=\{server:")', prov)
+            for srv in srv_chunks:
+                if not srv.startswith('{server:"'):
+                    continue
+                nm = re.match(r'\{server:"([^"]+)"', srv)
+                if not nm:
+                    continue
+                srv_name = nm.group(1)
+                rm = re.search(r'Referer:"([^"]*)"', srv)
+                om = re.search(r'Origin:"([^"]*)"', srv)
+                refr = rm.group(1) if rm else ""
+                origin = om.group(1) if om else ""
+                if not origin and refr:
+                    m_or = re.match(r"(https?://[^/]+)", refr)
+                    if m_or:
+                        origin = m_or.group(1)
+                hdrs = {}
+                if refr:
+                    hdrs["Referer"] = refr
+                if origin:
+                    hdrs["Origin"] = origin
+
+                stm = re.search(r'streams:\[([^\]]*)\]', srv)
+                if not stm:
+                    continue
+                s_chunks = re.split(r'\},\{url:"', stm.group(1))
+                for sidx, st in enumerate(s_chunks):
+                    if sidx > 0:
+                        st = '{url:"' + st
+                    um = re.search(r'url:"([^"]+)"', st)
+                    if not um:
+                        continue
+                    s_url = um.group(1)
+                    fmt_m = re.search(r'format:"([^"]+)"', st)
+                    is_hls = bool(fmt_m and "hls" in fmt_m.group(1))
+                    if is_hls:
+                        try:
+                            pl_text, _, _ = fetch_text(s_url, headers=hdrs, timeout=10)
+                            variants, audio_u = miruro_m3u8(pl_text, s_url)
+                        except Exception:
+                            variants, audio_u = [("auto", s_url)], ""
+                        for q, v_url in variants:
+                            results.append({
+                                "server": srv_name,
+                                "quality": q,
+                                "hls": True,
+                                "urls": make_all_routes(v_url, hdrs),
+                                "subtitle": make_all_routes(sub_link, hdrs) if sub_link else None,
+                                "audio": make_all_routes(audio_u, hdrs) if audio_u else None,
+                            })
+                    else:
+                        qm = re.search(r'quality:"([^"]+)"', st)
+                        q = qm.group(1) if qm else "default"
+                        results.append({
+                            "server": srv_name,
+                            "quality": q,
+                            "hls": False,
+                            "urls": make_all_routes(s_url, hdrs),
+                            "subtitle": make_all_routes(sub_link, hdrs) if sub_link else None,
+                            "audio": None,
+                        })
+        if results:
+            break
+    return results
+
+
+# --- Source 3: AniLibria API v1 ---
+
+def anilibria_search(query: str) -> list:
+    url = f"{ANILIBRIA_BASE}/app/search/releases?query={urllib.parse.quote(query)}"
+    data, _, _ = fetch_json(url)
+    if not isinstance(data, list):
+        return []
+    out = []
+    for r in data[:8]:
+        name = r.get("name") or {}
+        out.append({
+            "id": r.get("id"),
+            "alias": r.get("alias") or "",
+            "title": name.get("main") or name.get("english") or "",
+            "english": name.get("english") or "",
+            "year": r.get("year") or "",
+            "episodes_total": r.get("episodes_total") or 0,
+        })
+    return out
+
+
+def anilibria_release(release_id: str) -> dict:
+    url = f"{ANILIBRIA_BASE}/anime/releases/{urllib.parse.quote(str(release_id))}"
+    r, _, _ = fetch_json(url)
+    eps = []
+    for e in (r.get("episodes") or []):
+        qualities = []
+        for label, key in [("1080p", "hls_1080"), ("720p", "hls_720"), ("480p", "hls_480")]:
+            u = e.get(key)
+            if u:
+                qualities.append({"quality": label, "hls": True, "urls": make_all_routes(u, {})})
+        op = e.get("opening") or {}
+        ed = e.get("ending") or {}
+        eps.append({
+            "ordinal": e.get("ordinal"),
+            "name": e.get("name") or "",
+            "opening": {"start": op.get("start"), "stop": op.get("stop")},
+            "ending": {"start": ed.get("start"), "stop": ed.get("stop")},
+            "streams": qualities,
+        })
+    return {"id": r.get("id"), "episodes": eps}
+
+
+# --- Source 4: Kodik ---
+
+def kodik_search(shikimori_id: str = "", title: str = "") -> list:
+    params = {"token": KODIK_TOKEN, "with_episodes": "true"}
+    if shikimori_id:
+        params["shikimori_id"] = str(shikimori_id)
+    elif title:
+        params["title"] = title
+    else:
+        return []
+    url = f"{KODIK_BASE}/search?{urllib.parse.urlencode(params)}"
+    data, _, used_via = fetch_json(url, timeout=12)
+    results = []
+    for item in (data.get("results") or []):
+        link = item.get("link") or ""
+        if link.startswith("//"):
+            link = "https:" + link
+        tr = item.get("translation") or {}
+        results.append({
+            "id": item.get("id"),
+            "title": item.get("title") or "",
+            "translation_id": tr.get("id"),
+            "translation": tr.get("title") or "Неизвестно",
+            "translation_type": tr.get("type") or "",
+            "episodes_count": item.get("episodes_count") or 0,
+            "quality": item.get("quality") or "",
+            "link": link,
+            "via": used_via,
+        })
+    return results
+
+
+# --- Kodik: озвучки и прямые потоки через AnimeParsers (github.com/YaNesyTortiK/AnimeParsers) ---
+# Kodik отдаёт плеер только из России: выходы перебираются как везде, удачный запоминается на сутки.
+
+_kodik_lock = threading.Lock()
+
+
+class _ProxiedRequests:
+    """Подменяет requests внутри parser_kodik: часть его запросов идёт без proxies."""
+
+    def __init__(self, proxy):
+        self.proxies = {"http": proxy, "https": proxy} if proxy else None
+
+    def get(self, url, **kw):
+        kw.setdefault("proxies", self.proxies)
+        kw.setdefault("timeout", 15)
+        return _requests.get(url, **kw)
+
+    def post(self, url, **kw):
+        kw.setdefault("proxies", self.proxies)
+        kw.setdefault("timeout", 15)
+        return _requests.post(url, **kw)
+
+
+def kodik_call(fn):
+    global KODIK_TOKEN
+    last_err = None
+    for via in get_route_order_for_domain("kodikplayer.com"):
+        sp = SOCKS_PROXIES[via]
+        proxy = f"socks5h://{sp[0]}:{sp[1]}" if sp else None
+        with _kodik_lock:
+            parser_kodik.requests = _ProxiedRequests(proxy)
+            try:
+                if not KODIK_TOKEN:
+                    KODIK_TOKEN = KodikParser.get_token(proxy=proxy)
+                    with open(KODIK_TOKEN_FILE, "w", encoding="utf-8") as f:
+                        f.write(KODIK_TOKEN)
+                parser = KodikParser(token=KODIK_TOKEN, proxy=proxy, validate_token=False)
+                result = fn(parser)
+            except Exception as e:
+                last_err = e
+                continue
+            finally:
+                parser_kodik.requests = _requests
+        remember_route_for_domain("kodikplayer.com", via)
+        return result
+    raise last_err or ConnectionError("Kodik недоступен")
+
+
+def kodik_translations(shikimori_id: str) -> list:
+    items = kodik_call(lambda p: p.translations(str(shikimori_id), "shikimori"))
+    out = []
+    for t in items:
+        rng = t.get("series_range") or (0, 0)
+        out.append({
+            "id": str(t.get("id")),
+            "title": re.sub(r"\s*\(\d+ эп\.\)$", "", t.get("name") or ""),
+            "type": "subtitles" if "убтитр" in (t.get("type") or "") else "voice",
+            "episodes": rng[1] if rng else 0,
+        })
+    return out
+
+
+def kodik_stream(shikimori_id: str, ep: str, translation_id: str) -> dict:
+    link, max_q, segments = kodik_call(lambda p: p.get_link(str(shikimori_id), "shikimori", int(float(ep or 0)), str(translation_id)))
+    streams = []
+    for q in (1080, 720, 480, 360):
+        if q <= int(max_q):
+            url = "https:" + link + f"{q}.mp4:hls:manifest.m3u8"
+            streams.append({"quality": f"{q}p", "hls": True, "urls": make_all_routes(url, {})})
+    skips = [{"type": "op" if start < 300 else "ed", "start": start, "end": end} for start, end in segments]
+    return {"streams": streams, "skips": skips}
+
+
+def aniskip(mal_id: str, ep: str, duration: str) -> list:
+    params = [("types[]", "op"), ("types[]", "ed"), ("episodeLength", str(int(float(duration or 0))))]
+    url = f"https://api.aniskip.com/v2/skip-times/{urllib.parse.quote(str(mal_id))}/{urllib.parse.quote(str(ep))}?{urllib.parse.urlencode(params)}"
+    try:
+        data, _, _ = fetch_json(url)
+    except Exception:
+        return []
+    out = []
+    for r in (data.get("results") or []):
+        iv = r.get("interval") or {}
+        out.append({"type": r.get("skipType") or "op", "start": iv.get("startTime"), "end": iv.get("endTime")})
+    return out
+
+
+# --- Единый слой источников: поиск тайтла в источнике по shikimori_id, озвучки, серии, потоки ---
+# Порядок источников - по успешности (data.json source_stats), его обновляет POST /api/watch/report.
+
+_lib_locks = {}
+
+
+def lib_call(module, domain: str, fn):
+    """Вызов парсера AnimeParsers через выходы: подменяет requests модуля на запросы через SOCKS."""
+    lock = _lib_locks.setdefault(module.__name__, threading.Lock())
+    last_err = None
+    for via in get_route_order_for_domain(domain):
+        sp = SOCKS_PROXIES[via]
+        proxy = f"socks5h://{sp[0]}:{sp[1]}" if sp else None
+        with lock:
+            module.requests = _ProxiedRequests(proxy)
+            try:
+                result = fn(proxy)
+            except Exception as e:
+                last_err = e
+                continue
+            finally:
+                module.requests = _requests
+        remember_route_for_domain(domain, via)
+        return result
+    raise last_err or ConnectionError(f"{domain} недоступен")
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-zа-яё0-9]+", "", (s or "").lower().replace("ё", "е"))
+
+
+def _eps_list(n) -> list:
+    try:
+        n = int(n or 0)
+    except (TypeError, ValueError):
+        n = 0
+    return [str(i) for i in range(1, n + 1)]
+
+
+_meta_cache = {}
+_meta_lock = threading.Lock()
+
+
+def anime_meta(shiki_id: str) -> dict:
+    # Источники ищутся параллельно, а Shikimori режет частые запросы: карточку берём один раз под замком.
+    with _meta_lock:
+        hit = _meta_cache.get(shiki_id)
+        if hit and hit[1] > time.time():
+            return hit[0]
+        for attempt in range(3):
+            try:
+                meta = shiki_anime_detail(shiki_id)
+                break
+            except Exception:
+                if attempt == 2:
+                    raise
+                time.sleep(1.5)
+        _meta_cache[shiki_id] = (meta, time.time() + 6 * 3600)
+        return meta
+
+
+def _aired(meta) -> int:
+    return int(meta.get("episodes_aired") or 0) or int(meta.get("episodes") or 0) or 1
+
+
+# Kodik
+
+def kodik_find(meta):
+    voices = kodik_translations(meta["id"])
+    if not voices:
+        return None
+    return {"ref": meta["id"], "voices": voices, "episodes": _eps_list(max(v["episodes"] for v in voices) or _aired(meta))}
+
+
+def kodik_src_stream(ref, ep, voice):
+    res = kodik_stream(ref, ep, voice)
+    res["iframe"] = None
+    try:
+        for item in kodik_search(ref):
+            if str(item.get("translation_id")) == str(voice) and item.get("link"):
+                res["iframe"] = f"{item['link']}?episode={ep}&only_episode=true"
+                break
+    except Exception:
+        pass
+    return res
+
+
+# AniLibria
+
+def anilibria_find(meta):
+    items = []
+    for q in (meta.get("russian"), meta.get("name")):
+        if q:
+            items = anilibria_search(q)
+            if items:
+                break
+    names = {_norm(meta.get("russian")), _norm(meta.get("name")), _norm(meta.get("english"))}
+    year = str(meta.get("year") or "")
+    pick = None
+    for it in items:
+        if str(it.get("year")) == year and (_norm(it["title"]) in names or _norm(it["english"]) in names):
+            pick = it
+            break
+    if not pick:
+        return None
+    rel = anilibria_release(pick["id"])
+    eps = [str(e["ordinal"]) for e in rel["episodes"] if e.get("streams")]
+    if not eps:
+        return None
+    return {"ref": pick["id"], "voices": [{"id": "anilibria", "title": "AniLibria", "type": "voice", "episodes": len(eps)}], "episodes": eps}
+
+
+def anilibria_src_stream(ref, ep, voice):
+    rel = anilibria_release(ref)
+    for e in rel["episodes"]:
+        if str(e["ordinal"]) == str(ep):
+            skips = []
+            for kind, key in (("op", "opening"), ("ed", "ending")):
+                seg = e.get(key) or {}
+                if seg.get("start") is not None and seg.get("stop") is not None:
+                    skips.append({"type": kind, "start": seg["start"], "end": seg["stop"]})
+            return {"streams": e["streams"], "skips": skips, "iframe": None}
+    raise ValueError("нет такой серии")
+
+
+# AnimeGO (плеер Aniboom)
+
+def _animego(proxy):
+    from anime_parsers_ru.parser_animego import AnimegoParser
+    return AnimegoParser(mirror="animego.me")
+
+
+def animego_find(meta):
+    from anime_parsers_ru import parser_animego
+
+    def run(proxy):
+        p = _animego(proxy)
+        found = p.search(meta.get("russian") or meta.get("name"))
+        names = {_norm(meta.get("russian")), _norm(meta.get("name"))}
+        pick = next((x for x in found if _norm(x.get("title")) in names or _norm(x.get("original_title")) in names), None)
+        if not pick:
+            return None
+        info = p.get_voices(pick["id"], 1)
+        return pick["id"], info
+
+    res = lib_call(parser_animego, "animego.me", run)
+    if not res:
+        return None
+    aid, info = res
+    voices, seen = [], set()
+    for v in info["voices"]:
+        if v["player"] == "AniBoom" and v["translation_id"] not in seen:
+            seen.add(v["translation_id"])
+            kind = "subtitles" if "субтитр" in v["label"].lower() else "voice"
+            voices.append({"id": v["translation_id"], "title": v["label"], "type": kind, "episodes": info.get("total_episodes") or 0})
+    if not voices:
+        return None
+    return {"ref": aid, "voices": voices, "episodes": _eps_list(info.get("total_episodes") or _aired(meta))}
+
+
+def animego_src_stream(ref, ep, voice):
+    from anime_parsers_ru import parser_animego
+
+    def run(proxy):
+        p = _animego(proxy)
+        info = p.get_voices(ref, int(float(ep)))
+        for v in info["voices"]:
+            if v["player"] == "AniBoom" and v["translation_id"] == str(voice):
+                return v["embed"]
+        raise ValueError("нет озвучки в этой серии")
+
+    embed = lib_call(parser_animego, "animego.me", run)
+    page, _, _ = fetch_text(embed, headers={"Referer": "https://animego.me/", "Accept-Language": "ru-RU,ru;q=0.9"})
+    m = re.search(r'data-parameters="([^"]+)"', page)
+    if not m:
+        raise ValueError("Aniboom не отдал параметры плеера")
+    import html as _html
+    params = json.loads(_html.unescape(m.group(1)))
+    hdrs = {"Referer": "https://aniboom.one/", "Origin": "https://aniboom.one"}
+    hls = json.loads(params["hls"])["src"] if params.get("hls") else None
+    streams = [{"quality": "auto", "hls": True, "urls": make_all_routes(hls, hdrs), "subtitle": None}] if hls else []
+    return {"streams": streams, "skips": [], "iframe": embed}
+
+
+# Anime365 (smotret-anime): 100+ переводов, только встроенный плеер сайта
+
+A365 = "https://smotret-anime.app"
+
+
+def anime365_find(meta):
+    data, _, _ = fetch_json(f"{A365}/api/series?myAnimeListId={urllib.parse.quote(str(meta['mal_id']))}&fields=id,episodes")
+    items = data.get("data") or []
+    if not items:
+        return None
+    eps = [e for e in (items[0].get("episodes") or []) if e.get("episodeType") != "preview" and e.get("isActive")]
+    if not eps:
+        return None
+    first, _, _ = fetch_json(f"{A365}/api/episodes/{eps[0]['id']}")
+    voices, seen = [], set()
+    kinds = {"voice": "voice", "sub": "subtitles"}
+    for t in (first.get("data") or {}).get("translations") or []:
+        if t.get("typeKind") not in kinds or not t.get("isActive"):
+            continue
+        key = (t.get("typeKind"), t.get("typeLang"), t.get("authorsSummary"))
+        if key in seen:
+            continue
+        seen.add(key)
+        voices.append({"id": "|".join(str(x or "") for x in key),
+                       "title": f"{t.get('authorsSummary') or 'Без названия'} ({(t.get('typeLang') or '').upper()})",
+                       "type": kinds[t["typeKind"]], "episodes": len(eps)})
+    ref = {}
+    for e in eps:
+        try:
+            ref.setdefault(str(int(float(e.get("episodeInt")))), e["id"])
+        except (TypeError, ValueError):
+            pass
+    return {"ref": ref, "voices": voices, "episodes": sorted(ref, key=lambda x: float(x))}
+
+
+def anime365_src_stream(ref, ep, voice):
+    kind, lang, authors = (voice.split("|", 2) + ["", "", ""])[:3]
+    data, _, _ = fetch_json(f"{A365}/api/episodes/{ref[str(ep)]}")
+    trs = (data.get("data") or {}).get("translations") or []
+    pick = next((t for t in trs if t.get("typeKind") == kind and t.get("typeLang") == lang and (t.get("authorsSummary") or "") == authors), None)
+    if not pick:
+        raise ValueError("нет этого перевода в серии")
+    return {"streams": [], "skips": [], "iframe": pick.get("embedUrl")}
+
+
+# HiAnime (как в ani-cli 5.1, плеер ZokoAnime находит серию по MAL id)
+
+def _hianime_embed(mal_id, ep, mode):
+    url = f"https://zokoanime.video/stream/mal/{mal_id}/{ep}/{mode}"
+    page, _, _ = fetch_text(url)
+    m = re.search(r'window\.__P="([^"]*)"', page)
+    if not m:
+        return None, url
+    key = b"otaku-embed-v1"
+    raw = base64.b64decode(m.group(1))
+    return json.loads(bytes(b ^ key[i % len(key)] for i, b in enumerate(raw)).decode("utf-8")), url
+
+
+def hianime_find(meta):
+    voices = []
+    for mode, title in (("sub", "Английские субтитры"), ("dub", "Английский дубляж")):
+        try:
+            data, _ = _hianime_embed(meta["mal_id"], 1, mode)
+        except Exception:
+            data = None
+        if data and data.get("src"):
+            voices.append({"id": mode, "title": title, "type": "subtitles" if mode == "sub" else "voice", "episodes": _aired(meta)})
+    if not voices:
+        return None
+    return {"ref": meta["mal_id"], "voices": voices, "episodes": _eps_list(_aired(meta))}
+
+
+def hianime_src_stream(ref, ep, voice):
+    data, embed = _hianime_embed(ref, ep, voice)
+    if not data or not data.get("src"):
+        raise ValueError("нет серии")
+    hdrs = {"Referer": "https://zokoanime.video/", "Origin": "https://zokoanime.video"}
+    subs = data.get("subtitles") or []
+    sub = next((s for s in subs if s.get("default")), None) or (subs[0] if subs else None)
+    skips = []
+    for ch in data.get("chapters") or []:
+        name = (ch.get("title") or ch.get("label") or "").lower()
+        if any(w in name for w in ("intro", "opening", "outro", "ending")):
+            skips.append({"type": "op" if ("intro" in name or "opening" in name) else "ed", "start": ch.get("start"), "end": ch.get("end")})
+    return {"streams": [{"quality": "auto", "hls": True, "urls": make_all_routes(data["src"], hdrs),
+                         "subtitle": make_all_routes(sub["src"], hdrs) if sub else None}],
+            "skips": skips, "iframe": embed}
+
+
+# Miruro (ani-cli 5.2.4)
+
+def miruro_find(meta):
+    items = miruro_search(meta.get("name") or meta.get("english"))
+    pick = next((x for x in items if str(x.get("mal_id")) == str(meta["mal_id"])), None)
+    if not pick:
+        return None
+    eps = miruro_episodes(pick["show_id"])
+    if not eps:
+        return None
+    voices = [{"id": "sub", "title": "Английские субтитры", "type": "subtitles", "episodes": len(eps)},
+              {"id": "dub", "title": "Английский дубляж", "type": "voice", "episodes": len(eps)}]
+    return {"ref": pick["show_id"], "voices": voices, "episodes": eps}
+
+
+def miruro_src_stream(ref, ep, voice):
+    streams = miruro_media(ref, ep, voice)
+    if not streams:
+        raise ValueError("нет потоков")
+    return {"streams": [{"quality": s.get("quality"), "hls": s.get("hls"), "urls": s.get("urls"), "subtitle": s.get("subtitle")}
+                        for s in streams], "skips": [], "iframe": None}
+
+
+SOURCES = {
+    "kodik": ("Kodik", "ru", kodik_find, kodik_src_stream),
+    "anilibria": ("AniLibria", "ru", anilibria_find, anilibria_src_stream),
+    "animego": ("AnimeGO (Aniboom)", "ru", animego_find, animego_src_stream),
+    "anime365": ("Anime365", "ru", anime365_find, anime365_src_stream),
+    "hianime": ("HiAnime", "en", hianime_find, hianime_src_stream),
+    "miruro": ("Miruro", "en", miruro_find, miruro_src_stream),
+}
+_found_cache = {}
+
+
+def source_order() -> list:
+    d = load_data()
+    stats = d.get("source_stats") or {}
+    lang = (d.get("settings") or {}).get("source_lang") or "ru"
+    base = list(SOURCES)
+
+    def score(src):
+        st = stats.get(src) or {}
+        ok, fail = st.get("ok", 0), st.get("fail", 0)
+        return (SOURCES[src][1] != lang, -(ok + 1) / (ok + fail + 2), -st.get("last_ok", 0), base.index(src))
+    return sorted(base, key=score)
+
+
+def watch_source(src: str, shiki_id: str) -> dict:
+    title, lang, find, _ = SOURCES[src]
+    key = (src, shiki_id)
+    hit = _found_cache.get(key)
+    if not hit or hit[1] < time.time():
+        try:
+            found = find(anime_meta(shiki_id))
+            ttl = 3 * 3600 if found else 600
+        except Exception as e:
+            found = {"error": str(e)[:200]}
+            ttl = 20
+        _found_cache[key] = (found, time.time() + ttl)
+        hit = _found_cache[key]
+    found = hit[0]
+    if not found:
+        return {"id": src, "title": title, "lang": lang, "error": "не нашёл это аниме"}
+    if "error" in found:
+        return {"id": src, "title": title, "lang": lang, "error": found["error"]}
+    return {"id": src, "title": title, "lang": lang, "voices": found["voices"], "episodes": found["episodes"]}
+
+
+def watch_stream(src: str, shiki_id: str, ep: str, voice: str) -> dict:
+    res = watch_source(src, shiki_id)
+    if "error" in res:
+        raise ValueError(res["error"])
+    return SOURCES[src][3](_found_cache[(src, shiki_id)][0]["ref"], ep, voice)
+
+
+def watch_report(src: str, ok: bool) -> None:
+    d = load_data()
+    st = d.setdefault("source_stats", {}).setdefault(src, {"ok": 0, "fail": 0})
+    st["ok" if ok else "fail"] += 1
+    if ok:
+        st["last_ok"] = int(time.time())
+    save_data(d)
+
+
+# --- Главная и друзья с Shikimori ---
+
+_shiki_cache = {}
+SHIKI_UA = {"User-Agent": "AniMax personal"}
+
+
+def shiki_get(path: str, ttl: int = 600):
+    hit = _shiki_cache.get(path)
+    if hit and hit[1] > time.time():
+        return hit[0]
+    data, _, _ = fetch_json(SHIKI_BASE + path, headers=SHIKI_UA)
+    _shiki_cache[path] = (data, time.time() + ttl)
+    return data
+
+
+def shiki_card(a: dict) -> dict:
+    img = (a.get("image") or {}).get("original") or ""
+    if img.startswith("/"):
+        img = SHIKI_BASE + img
+    aired = a.get("aired_on") or ""
+    return {"id": str(a.get("id")), "russian": a.get("russian") or a.get("name") or "", "name": a.get("name") or "",
+            "poster": img, "score": a.get("score") or "", "year": aired[:4], "kind": a.get("kind") or "",
+            "status": a.get("status") or "", "episodes": a.get("episodes") or 0, "episodes_aired": a.get("episodes_aired") or 0}
+
+
+def shiki_user(nick: str) -> dict:
+    return shiki_get(f"/api/users/{urllib.parse.quote(nick)}?is_nickname=1", 86400)
+
+
+def shiki_rates(user_id) -> list:
+    out, page = [], 1
+    while page < 20:
+        chunk = shiki_get(f"/api/users/{user_id}/anime_rates?limit=500&page={page}")
+        out.extend(chunk)
+        if len(chunk) < 500:
+            break
+        page += 1
+    return out
+
+
+def current_season() -> str:
+    t = time.localtime()
+    names = ("winter", "winter", "winter", "spring", "spring", "spring", "summer", "summer", "summer", "fall", "fall", "fall")
+    return f"{names[t.tm_mon - 1]}_{t.tm_year}"
+
+
+def home_feed() -> dict:
+    d = load_data()
+    cont = sorted(d.get("history", {}).values(), key=lambda x: -x.get("updated", 0))[:20]
+    out = {"continue": cont, "awaited": [], "watching": [], "ongoing": [], "latest": []}
+    nick = (d.get("settings") or {}).get("shikimori_nick") or DEFAULT_NICK
+    try:
+        for r in shiki_rates(shiki_user(nick)["id"]):
+            card = shiki_card(r.get("anime") or {})
+            if r.get("status") in ("watching", "rewatching"):
+                out["watching"].append({**card, "episodes_watched": r.get("episodes") or 0})
+            elif r.get("status") == "planned" and card["status"] in ("ongoing", "released"):
+                out["awaited"].append(card)
+        out["awaited"].sort(key=lambda c: (c["status"] != "ongoing", -float(c["score"] or 0)))
+    except Exception:
+        pass
+    try:
+        latest = [shiki_card(a) for a in shiki_get(f"/api/animes?season={current_season()}&order=popularity&limit=50&kind=tv")]
+        ids = {c["id"] for c in latest}
+        ongoing = [shiki_card(a) for a in shiki_get("/api/animes?status=ongoing&order=popularity&limit=50")]
+        out["latest"] = latest
+        out["ongoing"] = [c for c in ongoing if c["id"] not in ids]
+    except Exception:
+        pass
+    return out
+
+
+def social_settings(d: dict) -> dict:
+    st = d.setdefault("settings", {})
+    st.setdefault("shikimori_nick", DEFAULT_NICK)
+    st.setdefault("friends_manual", [])
+    st.setdefault("friends_hidden", [])
+    st.setdefault("use_shiki_friends", True)
+    return st
+
+
+def social_feed() -> dict:
+    d = load_data()
+    st = social_settings(d)
+    if not (st["shikimori_nick"] or DEFAULT_NICK):
+        return {"users": [], "items": [], "settings": st, "error": "Укажи свой ник Shikimori в настройках"}
+    me = shiki_user(st["shikimori_nick"] or DEFAULT_NICK)
+    users = [{"nick": me["nickname"], "avatar": me.get("avatar") or "", "me": True, "from": "shikimori", "id": me["id"]}]
+    hidden = {n.lower() for n in st["friends_hidden"]}
+    if st["use_shiki_friends"]:
+        for f in shiki_get(f"/api/users/{me['id']}/friends?limit=100", 3600):
+            if f["nickname"].lower() not in hidden:
+                users.append({"nick": f["nickname"], "avatar": f.get("avatar") or "", "me": False, "from": "shikimori", "id": f["id"]})
+    known = {u["nick"].lower() for u in users}
+    for nick in st["friends_manual"]:
+        if nick.lower() in known:
+            continue
+        try:
+            u = shiki_user(nick)
+        except Exception:
+            continue
+        known.add(u["nickname"].lower())
+        users.append({"nick": u["nickname"], "avatar": u.get("avatar") or "", "me": False, "from": "manual", "id": u["id"]})
+    items = {}
+    for u in users:
+        for r in shiki_rates(u["id"]):
+            a = r.get("anime") or {}
+            item = items.setdefault(str(a.get("id")), {**shiki_card(a), "rates": {}})
+            item["rates"][u["nick"]] = {"status": r.get("status"), "episodes": r.get("episodes") or 0, "score": r.get("score") or 0}
+    for u in users:
+        u.pop("id", None)
+    return {"users": users, "items": list(items.values()), "settings": st}
+
+
+# --- HTTP Server ---
+
+class AnimeHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        return
+
+    def _send_json(self, obj, status=200, extra_headers=None):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json_body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 2_000_000:
+            return {}
+        raw = self.rfile.read(length)
+        return json.loads(raw.decode("utf-8"))
+
+    def _is_authed(self) -> bool:
+        if not ANIME_PASSWORD:
+            return True
+        c_hdr = self.headers.get("Cookie")
+        if not c_hdr:
+            return False
+        c = SimpleCookie()
+        try:
+            c.load(c_hdr)
+        except Exception:
+            return False
+        m = c.get("anime_session")
+        return bool(m and verify_session_token(m.value))
+
+    def _strip_prefix(self, path: str) -> str:
+        if path == PREFIX:
+            return "/"
+        if path.startswith(PREFIX + "/"):
+            return path[len(PREFIX):]
+        return path
+
+    def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        rel = self._strip_prefix(parsed.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if rel in ("/", "/index.html"):
+            if not os.path.exists(INDEX_FILE):
+                self._send_json({"error": "index.html not found"}, 404)
+                return
+            with open(INDEX_FILE, "rb") as f:
+                body = f.read()
+            client = {"base": PREFIX, "defaultNick": DEFAULT_NICK,
+                      "exits": [{"id": e["id"], "label": e.get("label") or e["id"]} for e in EXITS]}
+            body = body.replace(b"<!--ANIMAX_CONFIG-->", (
+                "<script>window.ANIMAX = " + json.dumps(client, ensure_ascii=False) + ";</script>").encode("utf-8"))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if rel in ("/icon.png", "/icon-512.png"):
+            with open(os.path.join(STATIC_DIR, rel.lstrip("/")), "rb") as f:
+                body = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "max-age=604800")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if rel == "/api/proxy":
+            p = (qs.get("p") or [""])[0]
+            s = (qs.get("s") or [""])[0]
+            info = verify_proxy_params(p, s)
+            if not info:
+                self._send_json({"error": "invalid signature"}, 403)
+                return
+            self._handle_proxy(info["u"], info.get("h") or {}, info.get("v") or ROUTE_ORDER[0])
+            return
+
+        if rel == "/api/me":
+            if not self._is_authed():
+                self._send_json({"authed": False}, 401)
+                return
+            d = load_data()
+            self._send_json({"authed": True, "settings": d.get("settings", {})})
+            return
+
+        if rel.startswith("/api/"):
+            if not self._is_authed():
+                self._send_json({"error": "unauthorized"}, 401)
+                return
+            try:
+                self._handle_api_get(rel, qs)
+            except Exception as e:
+                self._send_json({"error": str(e)}, 502)
+            return
+
+        self._send_json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        rel = self._strip_prefix(parsed.path)
+
+        if rel == "/api/login":
+            body = self._read_json_body()
+            pw = str(body.get("password") or "")
+            if ANIME_PASSWORD and not hmac.compare_digest(pw, ANIME_PASSWORD):
+                self._send_json({"error": "Неверный пароль"}, 401)
+                return
+            tok = make_session_token()
+            cookie = f"anime_session={tok}; Path={PREFIX or '/'}; Max-Age=31536000; HttpOnly; SameSite=Lax; Secure"
+            self._send_json({"ok": True}, 200, {"Set-Cookie": cookie})
+            return
+
+        if rel == "/api/logout":
+            cookie = f"anime_session=; Path={PREFIX or '/'}; Max-Age=0; HttpOnly; SameSite=Lax; Secure"
+            self._send_json({"ok": True}, 200, {"Set-Cookie": cookie})
+            return
+
+        if rel.startswith("/api/"):
+            if not self._is_authed():
+                self._send_json({"error": "unauthorized"}, 401)
+                return
+            try:
+                self._handle_api_post(rel)
+            except Exception as e:
+                self._send_json({"error": str(e)}, 400)
+            return
+
+        self._send_json({"error": "not found"}, 404)
+
+    def _handle_api_get(self, rel: str, qs: dict):
+        if rel == "/api/search":
+            q = (qs.get("q") or [""])[0].strip()
+            if not q:
+                self._send_json({"items": []})
+                return
+            self._send_json({"items": shiki_search(q)})
+            return
+
+        if rel.startswith("/api/anime/"):
+            shiki_id = rel.split("/api/anime/", 1)[1].strip("/")
+            self._send_json(shiki_anime_detail(shiki_id))
+            return
+
+        if rel == "/api/shikimori/list":
+            nick = (qs.get("nick") or [""])[0].strip()
+            if not nick:
+                self._send_json({"error": "nick required"}, 400)
+                return
+            self._send_json(shiki_user_list(nick))
+            return
+
+        if rel == "/api/sources/kodik":
+            shiki_id = (qs.get("shikimori_id") or [""])[0].strip()
+            title = (qs.get("title") or [""])[0].strip()
+            self._send_json({"items": kodik_search(shiki_id, title)})
+            return
+
+        if rel == "/api/home":
+            self._send_json(home_feed())
+            return
+
+        if rel == "/api/social":
+            self._send_json(social_feed())
+            return
+
+        if rel == "/api/watch/sources":
+            order = source_order()
+            self._send_json({"order": order, "titles": {k: SOURCES[k][0] for k in order}})
+            return
+
+        if rel == "/api/watch/source":
+            src = (qs.get("src") or [""])[0].strip()
+            shiki_id = (qs.get("shikimori_id") or [""])[0].strip()
+            if src not in SOURCES:
+                self._send_json({"error": "unknown source"}, 404)
+                return
+            self._send_json(watch_source(src, shiki_id))
+            return
+
+        if rel == "/api/watch/stream":
+            src = (qs.get("src") or [""])[0].strip()
+            shiki_id = (qs.get("shikimori_id") or [""])[0].strip()
+            ep = (qs.get("ep") or ["1"])[0].strip()
+            voice = (qs.get("voice") or [""])[0].strip()
+            if src not in SOURCES:
+                self._send_json({"error": "unknown source"}, 404)
+                return
+            self._send_json(watch_stream(src, shiki_id, ep, voice))
+            return
+
+        if rel == "/api/sources/kodik/translations":
+            shiki_id = (qs.get("shikimori_id") or [""])[0].strip()
+            self._send_json({"items": kodik_translations(shiki_id)})
+            return
+
+        if rel == "/api/sources/kodik/stream":
+            shiki_id = (qs.get("shikimori_id") or [""])[0].strip()
+            ep = (qs.get("ep") or ["1"])[0].strip()
+            tr = (qs.get("translation_id") or ["0"])[0].strip()
+            self._send_json(kodik_stream(shiki_id, ep, tr))
+            return
+
+        if rel == "/api/skip":
+            mal_id = (qs.get("mal_id") or [""])[0].strip()
+            ep = (qs.get("ep") or ["1"])[0].strip()
+            dur = (qs.get("duration") or ["0"])[0].strip()
+            self._send_json({"skips": aniskip(mal_id, ep, dur)})
+            return
+
+        if rel == "/api/sources/anilibria/search":
+            q = (qs.get("q") or [""])[0].strip()
+            self._send_json({"items": anilibria_search(q)})
+            return
+
+        if rel == "/api/sources/anilibria/release":
+            rid = (qs.get("id") or [""])[0].strip()
+            self._send_json(anilibria_release(rid))
+            return
+
+        if rel == "/api/sources/miruro/search":
+            q = (qs.get("q") or [""])[0].strip()
+            self._send_json({"items": miruro_search(q)})
+            return
+
+        if rel == "/api/sources/miruro/episodes":
+            sid = (qs.get("show_id") or [""])[0].strip()
+            self._send_json({"episodes": miruro_episodes(sid)})
+            return
+
+        if rel == "/api/sources/miruro/media":
+            sid = (qs.get("show_id") or [""])[0].strip()
+            ep = (qs.get("ep") or ["1"])[0].strip()
+            mode = (qs.get("mode") or ["sub"])[0].strip()
+            self._send_json({"streams": miruro_media(sid, ep, mode)})
+            return
+
+        if rel == "/api/data":
+            self._send_json(load_data())
+            return
+
+        self._send_json({"error": "unknown endpoint"}, 404)
+
+    def _handle_api_post(self, rel: str):
+        body = self._read_json_body()
+        d = load_data()
+
+        if rel == "/api/watch/report":
+            src = str(body.get("src") or "")
+            if src in SOURCES:
+                watch_report(src, bool(body.get("ok")))
+            self._send_json({"ok": True, "order": source_order()})
+            return
+
+        if rel == "/api/data/progress":
+            aid = str(body.get("id") or "")
+            if not aid:
+                self._send_json({"error": "id required"}, 400)
+                return
+            d["history"][aid] = {
+                "id": aid,
+                "title": body.get("title") or "",
+                "poster": body.get("poster") or "",
+                "ep": body.get("ep") or 1,
+                "time": float(body.get("time") or 0),
+                "duration": float(body.get("duration") or 0),
+                "source": body.get("source") or "",
+                "updated": int(time.time()),
+            }
+            if body.get("mark_watched"):
+                wl = set(d["watched"].get(aid) or [])
+                wl.add(str(body.get("ep")))
+                d["watched"][aid] = sorted(wl, key=lambda x: float(x) if x.replace(".", "", 1).isdigit() else 0)
+            save_data(d)
+            self._send_json({"ok": True})
+            return
+
+        if rel == "/api/data/watched":
+            aid = str(body.get("id") or "")
+            ep = str(body.get("ep") or "")
+            watched = bool(body.get("watched", True))
+            wl = set(d["watched"].get(aid) or [])
+            if watched:
+                wl.add(ep)
+            else:
+                wl.discard(ep)
+            d["watched"][aid] = sorted(wl, key=lambda x: float(x) if x.replace(".", "", 1).isdigit() else 0)
+            save_data(d)
+            self._send_json({"ok": True, "watched": d["watched"][aid]})
+            return
+
+        if rel == "/api/data/favorite":
+            item = body.get("item") or {}
+            aid = str(item.get("id") or body.get("id") or "")
+            favs = [f for f in d["favorites"] if str(f.get("id")) != aid]
+            if body.get("add", True):
+                favs.insert(0, item)
+            d["favorites"] = favs
+            save_data(d)
+            self._send_json({"ok": True, "favorites": favs})
+            return
+
+        if rel == "/api/data/playlist":
+            action = body.get("action") or "add"
+            name = str(body.get("name") or "").strip()
+            if not name:
+                self._send_json({"error": "name required"}, 400)
+                return
+            if action == "delete":
+                d["playlists"].pop(name, None)
+            elif action == "create":
+                d["playlists"].setdefault(name, [])
+            elif action == "add":
+                item = body.get("item") or {}
+                aid = str(item.get("id") or "")
+                pl = [x for x in d["playlists"].get(name, []) if str(x.get("id")) != aid]
+                pl.insert(0, item)
+                d["playlists"][name] = pl
+            elif action == "remove":
+                aid = str(body.get("id") or "")
+                d["playlists"][name] = [x for x in d["playlists"].get(name, []) if str(x.get("id")) != aid]
+            save_data(d)
+            self._send_json({"ok": True, "playlists": d["playlists"]})
+            return
+
+        if rel == "/api/data/settings":
+            st = social_settings(d)
+            if "shikimori_nick" in body:
+                nick = str(body.get("shikimori_nick") or "").strip() or DEFAULT_NICK
+                try:
+                    st["shikimori_nick"] = shiki_user(nick)["nickname"]
+                except Exception:
+                    self._send_json({"error": f"На Shikimori нет пользователя {nick}"}, 400)
+                    return
+            if "friends_manual" in body:
+                manual = []
+                for nick in body.get("friends_manual") or []:
+                    nick = str(nick).strip()
+                    if not nick:
+                        continue
+                    try:
+                        manual.append(shiki_user(nick)["nickname"])
+                    except Exception:
+                        self._send_json({"error": f"На Shikimori нет пользователя {nick}"}, 400)
+                        return
+                st["friends_manual"] = list(dict.fromkeys(manual))
+            if "friends_hidden" in body:
+                st["friends_hidden"] = [str(x).strip() for x in body.get("friends_hidden") or [] if str(x).strip()]
+            if "use_shiki_friends" in body:
+                st["use_shiki_friends"] = bool(body.get("use_shiki_friends"))
+            if "source_lang" in body:
+                st["source_lang"] = "en" if body.get("source_lang") == "en" else "ru"
+            save_data(d)
+            self._send_json({"ok": True, "settings": d["settings"]})
+            return
+
+        self._send_json({"error": "unknown endpoint"}, 404)
+
+    def _handle_proxy(self, url: str, extra_headers: dict, via: str):
+        req_headers = dict(extra_headers)
+        rng = self.headers.get("Range")
+        if rng:
+            req_headers["Range"] = rng
+
+        conn = None
+        try:
+            conn, resp, final_url = open_http_stream(url, headers=req_headers, via=via, timeout=20)
+            ct = resp.getheader("Content-Type") or "application/octet-stream"
+            is_m3u8 = (
+                "mpegurl" in ct.lower()
+                or urllib.parse.urlsplit(final_url).path.lower().endswith(".m3u8")
+            )
+            if is_m3u8 and 200 <= resp.status < 300:
+                raw = resp.read()
+                ce = (resp.getheader("Content-Encoding") or "").lower()
+                if ce == "gzip":
+                    raw = gzip.decompress(raw)
+                text = raw.decode("utf-8", errors="replace")
+                rewritten = rewrite_m3u8(text, final_url, extra_headers, via).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+                self.send_header("Content-Length", str(len(rewritten)))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(rewritten)
+                return
+
+            self.send_response(resp.status)
+            self.send_header("Content-Type", ct)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            cl = resp.getheader("Content-Length")
+            for h in ("Content-Length", "Content-Range", "Accept-Ranges"):
+                val = resp.getheader(h)
+                if val:
+                    self.send_header(h, val)
+            if not cl:
+                self.send_header("Connection", "close")
+            self.end_headers()
+
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+        except Exception as e:
+            try:
+                self._send_json({"error": f"proxy error: {e}"}, 502)
+            except Exception:
+                pass
+        finally:
+            if conn:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+
+def main():
+    server = ThreadingHTTPServer((HOST, PORT), AnimeHandler)
+    server.daemon_threads = True
+    print(f"AniMax: http://{HOST}:{PORT}{PREFIX}/", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

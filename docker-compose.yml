@@ -1,0 +1,13 @@
+services:
+  animax:
+    build: .
+    restart: unless-stopped
+    # host-сеть - чтобы SOCKS-выходы на 127.0.0.1 сервера были видны контейнеру
+    network_mode: host
+    environment:
+      ANIMAX_PASSWORD: "смени-меня"
+      ANIMAX_HOST: "127.0.0.1"
+    volumes:
+      - ./data:/data
+      - ./config.json:/app/config.json:ro
+    mem_limit: 256m

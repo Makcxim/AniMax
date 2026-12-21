@@ -1,0 +1,18 @@
+# SOCKS-выход через другой свой сервер (VPN-узел, VPS в нужной стране): ssh -D на 127.0.0.1.
+# Ключ на том сервере лучше ограничить: restrict,port-forwarding,command="/bin/false" ssh-ed25519 ...
+#   cp socks-exit@.service /etc/systemd/system/
+#   echo 'TARGET=root@vpn.example.com PORT=1090' > /etc/default/socks-exit-vpn
+#   systemctl enable --now socks-exit@vpn
+[Unit]
+Description=AniMax SOCKS exit %i
+After=network-online.target
+
+[Service]
+User=animax
+EnvironmentFile=/etc/default/socks-exit-%i
+ExecStart=/usr/bin/ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -D 127.0.0.1:${PORT} ${TARGET}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
