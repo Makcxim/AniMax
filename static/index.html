@@ -2342,7 +2342,9 @@ async function loadFranchise(id){
       if(e.button !== 0 || e.ctrlKey || e.metaKey || a.classList.contains('current')) { if(a.classList.contains('current')) e.preventDefault(); return; }
       e.preventDefault(); openAnime(a.dataset.id);
     });
-    wrap.querySelector('.fr-item.current')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    // Ленту крутим только по горизонтали: scrollIntoView дёргал страницу вниз к порядку просмотра
+    const cur = wrap.querySelector('.fr-item.current'), track = wrap.querySelector('.fr-track');
+    if(cur && track) track.scrollLeft = cur.offsetLeft - track.clientWidth / 2 + cur.offsetWidth / 2;
   }catch{}
 }
 
@@ -2461,13 +2463,13 @@ async function loadAllSources(animeId, startEp){
         if(state.sourcePref !== 'auto'){
           if(src === state.sourcePref && !state.sourceData[src].error){
             startedPlayback = true;
-            playEpisode(startEp);
+            playEpisode(startEp, true);
           }
         } else {
           const firstReady = findFirstReadyAutoSource(startEp);
           if(firstReady){
             startedPlayback = true;
-            playEpisode(startEp);
+            playEpisode(startEp, true);
           }
         }
       }
@@ -2477,7 +2479,7 @@ async function loadAllSources(animeId, startEp){
     if(token !== state.playToken) return;
     if(!startedPlayback){
       const anyOk = state.sourceOrder.some(s => state.sourceData[s] && !state.sourceData[s].error);
-      if(anyOk) playEpisode(startEp);
+      if(anyOk) playEpisode(startEp, true);
       else setRouteBadge('Нет доступных источников', 'err');
     }
   }catch(err){
@@ -2716,6 +2718,8 @@ function onQualityChange(){
   saveSourcePref(state.anime.id);
   const v = document.getElementById('videoEl');
   state.pendingSeek = v.currentTime || 0;
+  // Смена качества не запускает видео, если оно стояло на паузе
+  state.noAutoplay = v.paused;
   startStreamPlayback();
 }
 function onPlayerModeChange(){
@@ -2741,7 +2745,8 @@ function resetSkips(){
   renderSkipMarkers();
 }
 
-async function playEpisode(ep){
+async function playEpisode(ep, fromOpen=false){
+  state.noAutoplay = !!fromOpen;
   state.curEp = String(ep);
   state.finishedEp = null;
   state.streamEp = null;
@@ -3028,7 +3033,8 @@ function tryRouteIndex(st, chain, idx, token){
     }
     applySavedVolume();
     // В комнате запуск решает комната (ждём остальных), иначе играем сразу
-    if(!state.room) v.play().catch(()=>{});
+    if(!state.room && !state.noAutoplay) v.play().catch(()=>{});
+    state.noAutoplay = false;
     startProgressSaver();
     clearTimeout(state.prefetchTimer);
     state.prefetchTimer = setTimeout(prefetchNextEpisode, 20000);
@@ -3723,7 +3729,8 @@ function updateTimelineHover(clientX){
       m.innerHTML = '';
       builders[menuId](m);
       m.classList.remove('hidden');
-      m.querySelector('.active')?.scrollIntoView({ block: 'center' });
+      const act = m.querySelector('.active');
+      if(act) m.scrollTop = act.offsetTop - m.clientHeight / 2 + act.offsetHeight / 2;
       showControlsTemporarily();
     };
   });
