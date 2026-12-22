@@ -4071,8 +4071,9 @@ videoEl.addEventListener('timeupdate', () => {
     if(!state.autoSkippedKeys.has(key)){
       state.autoSkippedKeys.add(key);
       toast(found.type === 'ed' ? 'Автопропуск эндинга' : 'Автопропуск опенинга');
-      state.roomAutoAt = Date.now();
+      state.roomAutoSeek = true;
       jumpPastSkip(found);
+      if(!videoEl.seeking) state.roomAutoSeek = false;  // эндинг до конца серии: не перемотка, а переход
     }
   }
 });
@@ -4115,7 +4116,7 @@ function finishEpisode(){
 }
 function finishStep(){
   // Р5f: последняя серия - пауза, а не вечное "играет" в комнате
-  if(document.getElementById('chkAutoNext').checked && hasNextEpisode()){ state.roomAutoAt = Date.now(); stepEpisode(1); }
+  if(document.getElementById('chkAutoNext').checked && hasNextEpisode()){ state.roomAutoStep = true; stepEpisode(1); state.roomAutoStep = false; }
   else {
     videoEl.pause();
     // На закончившемся видео событие pause не приходит - сообщаем комнате явно
@@ -5035,7 +5036,7 @@ async function roomSend(type, extra={}){
   if((act || 'position' in body) && state.room.offset != null) body.sent = (Date.now() + state.room.offset) / 1000;
   if(act){
     state.roomInflight = (state.roomInflight || 0) + 1;
-    if(type !== 'pause' && Date.now() - (state.roomAutoAt || 0) < 1000) body.text = 'auto';
+    if(type === 'episode' && state.roomAutoStep) body.text = 'auto';
     roomNote(type, 'Ты', body, state.room.state);
   }
   const room = state.room;
@@ -5686,6 +5687,8 @@ videoEl.addEventListener('pause', () => {
 // Рисование маркером - не управление плеером: иначе прыжок hls.js через щель в это время ушёл бы в комнату как перемотка
 ['pointerdown', 'pointerup', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, e => { if(e.target !== drawEl) state.userActAt = Date.now(); }, true));
 videoEl.addEventListener('seeking', () => {
+  const auto = state.roomAutoSeek;  // перемотал автопропуск, а не человек
+  state.roomAutoSeek = false;
   if(quietTake('seeked') || !roomActive()) return;
   // Перемотки плеера (hls.js перепрыгнул щель, подтолкнул) не становятся общей позицией - только по действию человека.
   // На паузе hls.js щели не прыгает, а свои сдвиги тихие: перемотку с медиаклавиш и системного плеера шлём
@@ -5696,7 +5699,7 @@ videoEl.addEventListener('seeking', () => {
   clearTimeout(state.roomSeekTimer);
   state.roomSeekTimer = setTimeout(() => {
     if(!state.room) return;
-    roomSend('seek', { ...roomPlaybackFields(), playing: state.room.state?.playing ?? !videoEl.paused });
+    roomSend('seek', { ...roomPlaybackFields(), playing: state.room.state?.playing ?? !videoEl.paused, ...(auto ? { text: 'auto' } : {}) });
     if(videoEl.seeking && videoEl.readyState < 3) roomSetBuffering(true);
   }, 150);
 });
