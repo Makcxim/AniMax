@@ -1067,6 +1067,93 @@ def(108, 'в комнате открыли другое аниме, выбрал
   return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
 }, { t: 170000 });
 
+def(109, 'маркер: рисунок виден другу на том же месте кадра и гаснет, просмотр не сбивается', async () => {
+  const sc = await scene(['B']); const { A, B } = sc; const c = [];
+  // У друга другое окно: место считается от кадра, а не от плеера
+  await B.cmd('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
+  await A.ev(`document.getElementById('videoWrap').scrollIntoView({block:'center'}); 1`); await sleep(500);
+  const key = (X) => X.ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'в',code:'KeyD',bubbles:true,cancelable:true})); 1`);
+  const mouse = (type, x, y) => A.cmd('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
+  const line = async (hold = 0) => {
+    const r = await J(A, `(()=>{const b=drawEl.getBoundingClientRect(),f=drawFrame();return {x:b.left+f.x,y:b.top+f.y,w:f.w,h:f.h}})()`);
+    await mouse('mousePressed', r.x + r.w * 0.2, r.y + r.h * 0.3);
+    for (let i = 1; i <= 20; i++) { await mouse('mouseMoved', r.x + r.w * (0.2 + 0.03 * i), r.y + r.h * 0.3); await sleep(15); }
+    if (hold) await sleep(hold);
+    const held = await B.ev('draw.people.size'); await mouse('mouseReleased', r.x + r.w * 0.8, r.y + r.h * 0.3); return held;
+  };
+  // Закрашенная область холста в долях кадра и цвет линии
+  const seen = (X) => J(X, `(()=>{const f=drawFrame(),k=drawEl.width/(drawEl.clientWidth||1),d=drawEl.width?drawEl.getContext('2d').getImageData(0,0,drawEl.width,drawEl.height).data:[];
+    let x0=1e9,x1=-1,y0=1e9,y1=-1,c='';for(let i=0;i<d.length;i+=4)if(d[i+3]>250){const x=(i/4)%drawEl.width,y=Math.floor(i/4/drawEl.width);x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);c=[d[i],d[i+1],d[i+2]].join()}
+    return {x0:(x0/k-f.x)/f.w,x1:(x1/k-f.x)/f.w,y:((y0+y1)/2/k-f.y)/f.h,c}})()`);
+  await key(A); const t0 = Date.now(); await line(); await sleep(700);
+  const a = await seen(A), b = await seen(B); const show = (s) => `${fx(s.x0)}-${fx(s.x1)} на ${fx(s.y)} (${s.c})`;
+  c.push([`линия у A ${show(a)}, у B ${show(b)}`, [a, b].every((s) => Math.abs(s.x0 - 0.2) < 0.02 && Math.abs(s.x1 - 0.8) < 0.02 && Math.abs(s.y - 0.3) < 0.02) && a.c === b.c]);
+  c.push(['держится 3 с', Number(await B.ev('draw.people.size')) === 1]); await sleep(4600);
+  c.push(['гаснет у обоих', Number(await A.ev('draw.people.size')) + Number(await B.ev('draw.people.size')) === 0]);
+  c.push(['маркер прижат 6 с - рисунок у друга не гаснет', Number(await line(6000)) === 1]);
+  await A.ev('state.userActAt = Date.now(); videoEl.pause(); 1'); await sleep(1500); const p0 = Date.now(); await line(); await sleep(700);
+  const bp = await seen(B); c.push([`на паузе видно у B ${show(bp)}, пауза на месте`, Math.abs(bp.x1 - 0.8) < 0.02 && (await A.ev('videoEl.paused')) && (await B.ev('videoEl.paused'))]);
+  const n = await postsOf([A], p0, 'play', 'pause', 'seek'), n0 = await postsOf([A], t0, 'seek'); c.push(['рисование не шлёт пуск, паузу и перемотку', n.n + n0.n === 0]);
+  await key(A); c.push(['выключился', (await A.ev(`draw.on===false && getComputedStyle(drawEl).pointerEvents==='none'`)) === true]);
+  const d = await delta([A, B]); c.push([`Δ на паузе ${fx(d.d)} с`, d.d < 1]);
+  return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
+}, { t: 150000 });
+
+def(110, 'смена скорости: у нажавшего и у друга одна и та же, на кнопке и на самом деле', async () => {
+  const sc = await scene(['B']); const { A, B } = sc; const c = [];
+  // Настоящий клик по меню. log - что видел нажавший между кликом и ответом сервера
+  const pick = (X, r) => X.ev(`(()=>{document.querySelector('#cpSpeedMenu button[data-rate="${r}"]').click();return 1})()`);
+  const look = (X) => J(X, `[document.getElementById('cpSpeedBtn').textContent, videoEl.playbackRate, [...document.querySelectorAll('#cpSpeedMenu .active')].map(b=>b.dataset.rate).join(), state.room.state.rate||1]`);
+  const all = async (r, where) => {
+    const bad = [];
+    for (const X of [A, B]) { const [text, real, menu, room] = await look(X); if (text !== r + 'x' || Math.abs(real - r) > r * 0.07 || menu !== String(r) || room !== r) bad.push(`${X.name}: кнопка ${text}, идёт ${real}, в меню ${menu || '-'}, комната ${room}`); }
+    c.push([`${where} ${r}x${bad.length ? ' (' + bad.join('; ') + ')' : ''}`, !bad.length]);
+  };
+  // Медленный ответ сервера: раз в секунду сверка успевает сработать, пока новая скорость в пути
+  const slow = (X, ms) => X.ev(`(()=>{const f=window.__f0=window.__f0||window.fetch;window.fetch=function(u,o){const b=String(o&&o.body||'');return (/"type":"rate"/.test(b)&&${ms}?new Promise(r=>setTimeout(r,${ms})):Promise.resolve()).then(()=>f.apply(window,[u,o]))};return 1})()`);
+  for (const r of [1.25, 1.5, 1.75]) { await pick(A, r); await sleep(1500); await all(r, 'хозяин'); }
+  for (const r of [1.5, 1.25]) { await pick(B, r); await sleep(1500); await all(r, 'гость'); }
+  for (const X of [A, B]) {
+    await slow(X, 1800); const t0 = Date.now(); await pick(X, X === A ? 1.75 : 1.5); const r = X === A ? 1.75 : 1.5;
+    await sleep(1500); const [text, real] = await look(X); const back = (await evlog(X, t0)).filter((e) => e[1] === 'ratechange' && Math.abs(e[3] - r) > r * 0.07).length;
+    c.push([`${X.name}, ответ через 1,8 с: до ответа ${text}, идёт ${real}, возвратов к старой ${back}`, text === r + 'x' && Math.abs(real - r) < r * 0.07 && back === 0]);
+    await sleep(2000); await all(r, 'после ответа'); await slow(X, 0);
+  }
+  // Быстрые клики, первый запрос дошёл позже второго
+  await slow(A, 900); await pick(A, 1.25); await sleep(150); await slow(A, 0); await pick(A, 2); await sleep(2500); await all(2, 'быстрые клики, запросы пришли не по порядку');
+  // Новая серия: скорость комнаты прежняя
+  await A.ev(`playEpisode('6'); 1`); await Promise.all([A, B].map((X) => waitFor(X, `state.streamEp==='6' && videoEl.readyState>=3 && !videoEl.paused`, 40000))); await sleep(3000); await all(2, 'следующая серия');
+  await pick(A, 1); await sleep(4000); await all(1, 'обратно'); const d = await delta([A, B]); c.push([`Δ ${fx(d.d)} с`, d.d < 1]);
+  return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
+}, { t: 150000 });
+
+def(111, 'плашка комнаты: кто нажал паузу, пуск, скорость, перемотку, серию; скрыть и показать', async () => {
+  const sc = await scene(['B']); const { A, B } = sc; const c = [];
+  const bar = (X) => X.ev(`document.getElementById('roomBar').innerText.replace(/\\s+/g,' ')`), note = (X) => X.ev(`document.querySelector('#roomBar .room-act')?.textContent||''`);
+  // Подпись живёт 4 с, на загруженном компьютере её можно проспать: записываем все
+  const rec = (X) => X.ev(`(()=>{window.__notes=[];const f=roomNote;roomNote=function(){f.apply(this,arguments);__notes.push([Date.now(),state.room?.note||''])};return 1})()`);
+  const seen = async (X, t0, re, ms = 6000) => { const end = Date.now() + ms; for (;;) { const got = (await J(X, `__notes.filter(n=>n[0]>=${t0}).map(n=>n[1])`)).filter((n) => re.test(n)); if (got.length || Date.now() > end) return got[0] || ''; await sleep(150); } };
+  await rec(A); await rec(B);
+  const host = await A.ev('roomName()'), guest = await B.ev('roomName()');  // без пароля гость - тоже хозяин с тем же ником
+  const act = async (X, Y, who, code, want) => { const t0 = Date.now(); await X.ev(code + '; 1'); const mine = await seen(X, t0, new RegExp('Ты: ' + want)), other = await seen(Y, t0, new RegExp(who + ': ' + want)); c.push([`${want}: у себя "${mine}", у друга "${other}"`, !!mine && !!other]); await sleep(800); };
+  await act(A, B, host, `videoEl.pause()`, 'пауза'); await act(B, A, guest, `videoEl.play()`, 'пуск');
+  await act(A, B, host, `document.querySelector('#cpSpeedMenu button[data-rate="1.5"]').click()`, 'скорость 1.5x'); await act(B, A, guest, `document.querySelector('#cpSpeedMenu button[data-rate="1"]').click()`, 'скорость 1x');
+  await act(B, A, guest, `state.userActAt=Date.now(); videoEl.currentTime=600`, 'перемотка на 10:00');
+  await sleep(4000); c.push(['подпись пропадает', (await note(A)) + (await note(B)) === '']);
+  // Настоящий клик мышью: плашка не должна быть накрыта зоной клика по видео
+  const click = async (X, text) => { await X.ev(`window.scrollBy({ top: document.getElementById('videoWrap').getBoundingClientRect().top - 120, behavior: 'instant' }); 1`); await sleep(300);  // ниже шапки страницы
+    const r = await J(X, `(()=>{showControlsTemporarily();const b=[...document.querySelectorAll('#roomBar button')].find(b=>b.textContent.includes('${text}')).getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()`);
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await X.cmd('Input.dispatchMouseEvent', { type, ...r, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1 }); await sleep(300); };
+  await click(B, 'Скрыть'); c.push([`скрыта: "${await bar(B)}"`, /^👥 2$/.test(await bar(B)) && !(await B.ev('videoEl.paused'))]);
+  await act(A, B, host, `videoEl.pause()`, 'пауза'); await act(A, B, host, `videoEl.play()`, 'пуск');
+  await B.cmd('Page.reload'); await sleep(1500); await waitFor(B, `!!(state.room && videoEl.readyState>=3 && !videoEl.paused)`, 60000); await rec(B); c.push(['после F5 скрыта', (await B.ev(`document.getElementById('roomBar').classList.contains('compact')`)) === true]);
+  await B.ev('showControlsTemporarily(); 1'); await click(B, '👥'); c.push([`показана: "${await bar(B)}"`, /Выйти/.test(await bar(B))]);
+  // Автоматика не приписывается человеку
+  const t1 = Date.now(); await setSkips(A, [{ type: 'op', start: 700, end: 760 }], true); await A.ev('state.userActAt=Date.now(); videoEl.currentTime = 698; 1'); const skip = await seen(B, t1, /^Автопропуск/, 20000); c.push([`автопропуск: "${skip}"`, !!skip]);
+  const t0 = Date.now(); await A.ev('state.userActAt=Date.now(); videoEl.currentTime = videoEl.duration - 6; 1'); const next = await seen(B, t0, /^Серия 6/, 30000); c.push([`автопереход: "${next}"`, !!next]);
+  return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
+}, { t: 170000 });
+
 // --- Плеер и страница ---
 const page = async () => { const A = await open('A', BASE, {}); await waitFor(A, `typeof openAnime==='function' && !!state.me && !!state.data && !!state.home`, 30000); return A; };
 const openEp = async (A, id, ep) => { await A.ev(`openAnime('${id}','${ep}'); 1`); return waitFor(A, `videoEl.readyState >= 3 && String(state.anime?.id)==='${id}' && state.streamEp==='${ep}'`, 40000); };

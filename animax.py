@@ -12,6 +12,7 @@ import shutil
 import socket
 import ssl
 import struct
+import sys
 import tempfile
 import threading
 import time
@@ -123,13 +124,92 @@ def load_or_create_secret() -> bytes:
 SECRET_KEY = load_or_create_secret()
 
 
-def default_data() -> dict:
+# --- Пользователи ---
+# users.json: ник в нижнем регистре -> {"nick", "salt", "hash", "owner"}, заводит команда "animax.py user <ник>".
+# Файла нет - один хозяин, вход по общему паролю. Данные хозяина - в data.json, остальных - в users/<ник>.json.
+
+OWNER = "owner"
+USERS_FILE = os.path.join(os.path.dirname(DATA_FILE), "users.json")
+USERS_DIR = os.path.join(os.path.dirname(DATA_FILE), "users")
+_users = {"mtime": None, "data": {}}
+
+
+def load_users() -> dict:
+    try:
+        mtime = os.stat(USERS_FILE).st_mtime_ns
+    except FileNotFoundError:
+        # Логины были, а файл пропал: вход закрыт всем, а не открыт по старому общему паролю
+        return {"": {"nick": "", "salt": "00", "hash": "-"}} if os.path.isdir(USERS_DIR) else {}
+    if _users["mtime"] != mtime:
+        with open(USERS_FILE, encoding="utf-8") as f:
+            _users["data"] = json.load(f)
+        _users["mtime"] = mtime
+    return _users["data"]
+
+
+def write_private(path: str, data: dict) -> None:
+    """Файл с секретами: целиком или никак, читает только владелец службы."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".private.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except Exception:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def password_hash(password: str, salt: str) -> str:
+    return hashlib.scrypt(password.encode("utf-8"), salt=bytes.fromhex(salt), n=2 ** 14, r=8, p=1).hex()
+
+
+def user_save(nick: str, password: str, owner: bool) -> None:
+    if nick.lower() == OWNER:
+        raise ValueError(f"логин {OWNER} занят: так внутри называется хозяин")
+    salt = secrets.token_hex(16)
+    owner = owner or bool((load_users().get(nick.lower()) or {}).get("owner"))  # смена пароля роль не меняет
+    users = {**{k: u for k, u in load_users().items() if k}, nick.lower(): {"nick": nick, "salt": salt, "hash": password_hash(password, salt), "owner": owner}}
+    os.makedirs(USERS_DIR, exist_ok=True)
+    write_private(USERS_FILE, users)
+
+
+def user_login(login: str, password: str):
+    """Кто вошёл: OWNER, ник в нижнем регистре или None."""
+    users = load_users()
+    if not users:
+        return OWNER if hmac.compare_digest(password.encode("utf-8"), ANIME_PASSWORD.encode("utf-8")) else None
+    key = login.strip().lower()
+    u = users.get(key)
+    # Для неизвестного логина считается то же самое: по времени ответа не угадать, есть ли он
+    digest = password_hash(password, u["salt"] if u else "00" * 16)
+    if not u or not hmac.compare_digest(digest, u["hash"]):
+        return None
+    return OWNER if u.get("owner") else key
+
+
+def user_entry(user: str) -> dict:
+    users = load_users()
+    if user == OWNER:
+        return next((u for u in users.values() if u.get("owner")), {})
+    return users.get(user) or {}
+
+
+def user_nick(user: str) -> str:
+    return user_entry(user).get("nick") or (DEFAULT_NICK if user == OWNER else user)
+
+
+def data_file(user: str) -> str:
+    return DATA_FILE if user == OWNER else os.path.join(USERS_DIR, urllib.parse.quote(user, safe="") + ".json")
+
+
+def default_data(user: str = OWNER) -> dict:
     return {
         "favorites": [],
         "playlists": {},
         "history": {},
         "watched": {},
-        "settings": {"shikimori_nick": DEFAULT_NICK},
+        "settings": {"shikimori_nick": DEFAULT_NICK if user == OWNER else user_nick(user)},
     }
 
 
@@ -147,25 +227,26 @@ def _copy_whole(src: str, dst: str) -> None:
     os.replace(dst + ".tmp", dst)
 
 
-def load_data() -> dict:
-    bak = DATA_FILE + ".bak"
+def load_data(user: str = OWNER) -> dict:
+    path = data_file(user)
+    bak = path + ".bak"
     with _data_lock:
         d = None
         try:
-            d = _read_data(DATA_FILE)
+            d = _read_data(path)
         except FileNotFoundError:
             pass
         except ValueError:
-            os.replace(DATA_FILE, f"{DATA_FILE}.broken-{int(time.time())}")
+            os.replace(path, f"{path}.broken-{int(time.time())}")
         if d is None and os.path.exists(bak):
             # Файла нет или он повреждён - вчерашняя копия, а не пустые данные: их запись стёрла бы историю.
             # Копия не читается прямо сейчас (занята, сбой диска) - ошибка наверх: запрос не выполнится, но ничего не сотрётся
             try:
                 d = _read_data(bak)
-                _copy_whole(bak, DATA_FILE)
+                _copy_whole(bak, path)
             except ValueError:
                 os.replace(bak, f"{bak}.broken-{int(time.time())}")
-        base = default_data()
+        base = default_data(user)
         if d is None:
             return base
         for k, v in base.items():
@@ -174,7 +255,8 @@ def load_data() -> dict:
         return d
 
 
-def save_data(data: dict) -> None:
+def save_data(data: dict, user: str = OWNER) -> None:
+    path = data_file(user)
     with _data_lock:
         fd, tmp = tempfile.mkstemp(dir=DATA_DIR, prefix=".data.", suffix=".json")
         try:
@@ -183,10 +265,10 @@ def save_data(data: dict) -> None:
                 f.flush()
                 os.fsync(f.fileno())
             # Раз в сутки прежний файл остаётся копией
-            bak = DATA_FILE + ".bak"
-            if os.path.exists(DATA_FILE) and (not os.path.exists(bak) or time.time() - os.path.getmtime(bak) > 86400):
-                _copy_whole(DATA_FILE, bak)
-            os.replace(tmp, DATA_FILE)
+            bak = path + ".bak"
+            if os.path.exists(path) and (not os.path.exists(bak) or time.time() - os.path.getmtime(bak) > 86400):
+                _copy_whole(path, bak)
+            os.replace(tmp, path)
         except Exception:
             if os.path.exists(tmp):
                 os.unlink(tmp)
@@ -195,8 +277,10 @@ def save_data(data: dict) -> None:
 
 # --- Auth & HMAC ---
 
-def make_session_token() -> str:
-    payload = f"ok:{int(time.time())}"
+def make_session_token(user: str = OWNER) -> str:
+    # Кусок хэша пароля: сменили пароль - прежние входы с ним перестают действовать
+    payload = (f"user:{urllib.parse.quote(user, safe='')}:{user_entry(user)['hash'][:12]}" if load_users()
+               else f"ok:{int(time.time())}")
     sig = hmac.new(SECRET_KEY, payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{payload}.{sig}"
 
@@ -529,11 +613,11 @@ def shiki_search(query: str) -> list:
 _FRANCHISE_KINDS = {"TV Сериал", "Фильм", "OVA", "ONA", "Спешл", "ТВ спешл", "TV Special"}
 
 
-def shiki_franchise(shiki_id: str) -> dict:
+def shiki_franchise(shiki_id: str, user: str = OWNER) -> dict:
     """Порядок просмотра: тайтлы франшизы по дате выхода и мой статус по каждому."""
     data = shiki_get(f"/api/animes/{urllib.parse.quote(str(shiki_id))}/franchise", 6 * 3600)
     mine = {}
-    nick = (load_data().get("settings") or {}).get("shikimori_nick") or DEFAULT_NICK
+    nick = (load_data(user).get("settings") or {}).get("shikimori_nick") or user_nick(user)
     if nick:
         try:
             for r in shiki_rates(shiki_user(nick)["id"]):
@@ -1294,10 +1378,10 @@ SOURCES = {
 _found_cache = {}
 
 
-def source_order() -> list:
-    d = load_data()
-    stats = d.get("source_stats") or {}
-    lang = (d.get("settings") or {}).get("source_lang") or "ru"
+def source_order(user: str = OWNER) -> list:
+    # Что чаще срабатывает - общее для всех (в данных хозяина), язык - свой у каждого
+    stats = load_data().get("source_stats") or {}
+    lang = (load_data(user).get("settings") or {}).get("source_lang") or "ru"
     base = list(SOURCES)
 
     def score(src):
@@ -1583,10 +1667,10 @@ def current_season() -> str:
     return f"{names[t.tm_mon - 1]}_{t.tm_year}"
 
 
-def home_feed(fresh: bool = False) -> dict:
-    d = load_data()
+def home_feed(fresh: bool = False, user: str = OWNER) -> dict:
+    d = load_data(user)
     cont = sorted(d.get("history", {}).values(), key=lambda x: -x.get("updated", 0))[:20]
-    nick = (d.get("settings") or {}).get("shikimori_nick") or DEFAULT_NICK
+    nick = (d.get("settings") or {}).get("shikimori_nick") or user_nick(user)
     try:
         hit = cached_feed("home:" + nick, 600, lambda: _home_build(nick), fresh)
         out = {**hit["data"], "at": hit["at"]}
@@ -1630,21 +1714,23 @@ def social_settings(d: dict) -> dict:
     return st
 
 
-def social_feed(fresh: bool = False) -> dict:
-    d = load_data()
+def social_feed(fresh: bool = False, user: str = OWNER) -> dict:
+    d = load_data(user)
     st = social_settings(d)
+    # Все, у кого есть логин на сайте, - участники друг у друга, даже если на Shikimori не в друзьях
+    site = sorted(u["nick"] for u in load_users().values())
     key = "social:" + json.dumps([st["shikimori_nick"], st["friends_manual"], sorted(st["friends_hidden"]),
-                                  st["use_shiki_friends"]], ensure_ascii=False)
+                                  st["use_shiki_friends"]] + ([site] if site else []), ensure_ascii=False)
     if fresh:
         for path in [p for p in list(_shiki_cache) if "/anime_rates" in p or "/friends" in p]:
             _shiki_cache.pop(path, None)
-    hit = cached_feed(key, 600, lambda: _social_build(st), fresh)
+    hit = cached_feed(key, 600, lambda: _social_build(st, site), fresh)
     out = {**hit["data"], "settings": st, "at": hit["at"]}
     out["genres_pending"] = with_genres(out["items"])
     return out
 
 
-def _social_build(st: dict) -> dict:
+def _social_build(st: dict, site: list) -> dict:
     if not (st["shikimori_nick"] or DEFAULT_NICK):
         return {"users": [], "items": [], "settings": st, "error": "Укажи свой ник Shikimori в настройках"}
     me = shiki_user(st["shikimori_nick"] or DEFAULT_NICK)
@@ -1655,7 +1741,7 @@ def _social_build(st: dict) -> dict:
             if f["nickname"].lower() not in hidden:
                 users.append({"nick": f["nickname"], "avatar": f.get("avatar") or "", "me": False, "from": "shikimori", "id": f["id"]})
     known = {u["nick"].lower() for u in users}
-    for nick in st["friends_manual"]:
+    for nick in [n for n in site if n.lower() not in hidden] + st["friends_manual"]:
         if nick.lower() in known:
             continue
         try:
@@ -1663,7 +1749,8 @@ def _social_build(st: dict) -> dict:
         except Exception:
             continue
         known.add(u["nickname"].lower())
-        users.append({"nick": u["nickname"], "avatar": u.get("avatar") or "", "me": False, "from": "manual", "id": u["id"]})
+        users.append({"nick": u["nickname"], "avatar": u.get("avatar") or "", "me": False,
+                      "from": "manual" if nick in st["friends_manual"] else "site", "id": u["id"]})
     items = {}
     # Списки всех участников грузятся одновременно: по очереди выходило около секунды на каждого
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -1676,6 +1763,291 @@ def _social_build(st: dict) -> dict:
     for u in users:
         u.pop("id", None)
     return {"users": users, "items": list(items.values()), "settings": st}
+
+
+# --- Запись в Shikimori: вход каждого через OAuth, статусы, просмотренные серии ---
+# shikimori.json: {"client": {"id", "secret"}, "tokens": {пользователь: ...}, "pending": {пользователь: {аниме: серия}}}
+# Документация: https://shikimori.io/oauth и https://shikimori.io/api/doc/2.0/user_rates
+
+SHIKI_AUTH_FILE = os.path.join(os.path.dirname(DATA_FILE), "shikimori.json")
+SHIKI_APP = {"User-Agent": "AniMax"}  # Shikimori просит здесь название приложения
+RATE_STATUSES = ("planned", "watching", "rewatching", "completed", "on_hold", "dropped")
+_shiki_auth_lock = threading.RLock()
+_token_lock = threading.Lock()
+_rate_lock = threading.Lock()  # запись в списки по одной: фоновая отправка не перебивает ручное изменение
+_push_wake = threading.Event()
+_pushed = {}  # (пользователь, аниме) -> (серия, время): конец серии сообщает о ней каждые 10 с
+
+
+def shiki_auth() -> dict:
+    with _shiki_auth_lock:
+        try:
+            with open(SHIKI_AUTH_FILE, encoding="utf-8") as f:
+                db = json.load(f)
+        except FileNotFoundError:
+            db = {}
+        for key in ("client", "tokens", "pending"):
+            db.setdefault(key, {})
+        return db
+
+
+def shiki_send(method: str, path: str, token: str = "", **kw):
+    """Запрос к Shikimori теми же выходами по очереди, что и остальные. Ответ сервера не разбирается."""
+    domain = urllib.parse.urlsplit(SHIKI_BASE).hostname
+    headers = {**SHIKI_APP, **({"Authorization": "Bearer " + token} if token else {})}
+    last_err = None
+    for via in get_route_order_for_domain(domain):
+        sp = SOCKS_PROXIES[via]
+        proxy = {"https": f"socks5h://{sp[0]}:{sp[1]}"} if sp else None
+        try:
+            r = _requests.request(method, SHIKI_BASE + path, headers=headers, proxies=proxy, timeout=20, **kw)
+        except _requests.RequestException as e:
+            last_err = e
+            continue
+        if r.status_code >= 500 or (r.status_code == 403 and "json" not in r.headers.get("Content-Type", "")):
+            last_err = ConnectionError(f"Shikimori ответил {r.status_code}")
+            continue
+        remember_route_for_domain(domain, via)
+        return r
+    raise ConnectionError("Shikimori сейчас не отвечает") from last_err
+
+
+def _token_fields(d: dict) -> dict:
+    return {"access": d["access_token"], "refresh": d["refresh_token"], "expires": time.time() + int(d.get("expires_in") or 86400)}
+
+
+def shiki_connect(user: str, code: str, redirect_uri: str) -> str:
+    """Обмен кода на токен после согласия на Shikimori. Возвращает ник подключённого аккаунта."""
+    client = shiki_auth()["client"]
+    r = shiki_send("POST", "/oauth/token", data={"grant_type": "authorization_code", "client_id": client.get("id"),
+                                                 "client_secret": client.get("secret"), "code": code, "redirect_uri": redirect_uri})
+    if r.status_code != 200:
+        raise PermissionError("Shikimori не принял вход: проверь Client ID, Secret и Redirect URI приложения")
+    tok = _token_fields(r.json())
+    me = shiki_send("GET", "/api/users/whoami", tok["access"]).json()
+    if not me or not me.get("id"):
+        raise PermissionError("Shikimori не сказал, чей это аккаунт")
+    with _rate_lock, _shiki_auth_lock:  # фоновая отправка в прежний аккаунт сначала закончится
+        db = shiki_auth()
+        if (db["tokens"].get(user) or {}).get("id") != me["id"]:
+            db["pending"].pop(user, None)  # набрано для другого аккаунта
+        db["tokens"][user] = {**tok, "id": me["id"], "nick": me["nickname"]}
+        write_private(SHIKI_AUTH_FILE, db)
+    with _edit_lock:
+        d = load_data(user)
+        d["settings"]["shikimori_nick"] = me["nickname"]
+        save_data(d, user)
+    _push_wake.set()
+    return me["nickname"]
+
+
+def shiki_token(user: str) -> dict:
+    """Действующий токен. Обновление - под замком: Shikimori просит не обновлять один токен из двух мест сразу."""
+    def current():
+        t = shiki_auth()["tokens"].get(user)
+        if not t or t.get("broken"):
+            raise PermissionError("Подключи Shikimori в настройках")
+        return t
+    t = current()
+    if t["expires"] > time.time() + 60:
+        return t
+    with _token_lock:
+        t = current()
+        if t["expires"] > time.time() + 60:
+            return t  # пока ждали, обновил соседний запрос
+        db, was = shiki_auth(), t["refresh"]
+        r = shiki_send("POST", "/oauth/token", data={"grant_type": "refresh_token", "client_id": db["client"].get("id"),
+                                                     "client_secret": db["client"].get("secret"), "refresh_token": t["refresh"]})
+        if r.status_code == 200:
+            t.update(_token_fields(r.json()))
+        elif r.status_code in (400, 401):
+            t["broken"] = True
+        else:
+            raise ConnectionError(f"Shikimori ответил {r.status_code}")
+        with _shiki_auth_lock:
+            db = shiki_auth()
+            if (db["tokens"].get(user) or {}).get("refresh") != was:
+                return current()  # пока ждали ответ, аккаунт подключили заново
+            db["tokens"][user] = t
+            write_private(SHIKI_AUTH_FILE, db)
+        if t.get("broken"):
+            raise PermissionError("Вход в Shikimori устарел, подключи его заново в настройках")
+        return t
+
+
+def shiki_call(user: str, method: str, path: str, **kw):
+    r = shiki_send(method, path, shiki_token(user)["access"], **kw)
+    if r.status_code == 429:
+        time.sleep(1.1)
+        r = shiki_send(method, path, shiki_token(user)["access"], **kw)
+    if r.status_code == 401:
+        with _shiki_auth_lock:
+            db = shiki_auth()
+            if user in db["tokens"]:
+                db["tokens"][user]["broken"] = True
+                write_private(SHIKI_AUTH_FILE, db)
+        raise PermissionError("Shikimori отозвал доступ, подключи его заново в настройках")
+    if r.status_code == 429:
+        raise ConnectionError("Shikimori просит подождать")
+    if r.status_code >= 400:
+        raise ValueError(f"Shikimori не принял изменение ({r.status_code})")
+    try:
+        return r.json() if r.content else None
+    except ValueError:
+        raise ConnectionError("Shikimori ответил не то") from None  # страница-заглушка вместо данных: повторим позже
+
+
+def shiki_rate(user: str, anime_id: str):
+    """Запись об аниме в списке пользователя или None."""
+    rows = shiki_call(user, "GET", f"/api/v2/user_rates?user_id={shiki_token(user)['id']}&target_id={anime_id}&target_type=Anime")
+    return next((r for r in rows or [] if str(r.get("target_id")) == str(anime_id)), None)
+
+
+def shiki_rate_set(user: str, anime_id: str, fields) -> dict:
+    """Меняет или создаёт запись в списке, fields=None - убирает аниме из списка."""
+    cur = shiki_rate(user, anime_id)
+    if fields is None:
+        if cur:
+            shiki_call(user, "DELETE", f"/api/v2/user_rates/{cur['id']}")
+        res = {}
+    elif cur:
+        res = shiki_call(user, "PATCH", f"/api/v2/user_rates/{cur['id']}", json={"user_rate": fields})
+    else:
+        res = shiki_call(user, "POST", "/api/v2/user_rates", json={"user_rate": {
+            **fields, "user_id": shiki_token(user)["id"], "target_id": int(anime_id), "target_type": "Anime"}})
+    # Ленты со списками устарели: следующий запрос соберёт их заново
+    for path in [p for p in list(_shiki_cache) if "/anime_rates" in p]:
+        _shiki_cache.pop(path, None)
+    for key, hit in list(_feeds.items()):
+        if key.startswith(("home:", "list:", "social:")):
+            hit["at"] = 0
+    return {"status": (res or {}).get("status") or "", "episodes": (res or {}).get("episodes") or 0}
+
+
+def shiki_push(user: str, anime_id: str, ep: str) -> None:
+    """Серия просмотрена на сайте - поставить её в очередь на отправку. Отправляет фоновый поток, сбой связи не теряет."""
+    if not ep.isdecimal() or not anime_id.isdecimal() or user not in shiki_auth()["tokens"]:
+        return
+    if (load_data(user).get("settings") or {}).get("shiki_sync") is False:
+        return
+    last = _pushed.get((user, anime_id))
+    if last and last[0] == int(ep) and time.time() - last[1] < 6 * 3600:
+        return
+    _pushed[(user, anime_id)] = (int(ep), time.time())
+    with _shiki_auth_lock:
+        db = shiki_auth()
+        mine = db["pending"].setdefault(user, {})
+        mine[anime_id] = max(int(ep), mine.get(anime_id, 0))
+        write_private(SHIKI_AUTH_FILE, db)
+    _push_wake.set()
+
+
+def _push_drop(user: str, anime_id: str, ep: str = "") -> None:
+    """Отложенная отметка больше не нужна; с ep - только если отложена именно эта серия."""
+    _pushed.pop((user, anime_id), None)
+    with _shiki_auth_lock:
+        db = shiki_auth()
+        mine = db["pending"].get(user, {})
+        if anime_id in mine and ep in ("", str(mine[anime_id])):
+            del mine[anime_id]
+            write_private(SHIKI_AUTH_FILE, db)
+
+
+def _push_one(user: str, anime_id: str, ep: int) -> None:
+    """Счётчик серий на Shikimori двигается только вперёд, законченное не трогается."""
+    if (load_data(user).get("settings") or {}).get("shiki_sync") is False or anime_id not in shiki_auth()["pending"].get(user, {}):
+        return
+    a = shiki_get(f"/api/animes/{anime_id}", 3600)
+    total = a.get("episodes") or 0
+    cur = shiki_rate(user, anime_id) or {}
+    if total and ep > total or cur.get("status") == "completed" or ep <= (cur.get("episodes") or 0) and cur.get("status") != "planned":
+        return
+    fields = {"episodes": max(ep, cur.get("episodes") or 0)}
+    if cur.get("status") != "rewatching":
+        fields["status"] = "completed" if total and ep >= total and a.get("status") == "released" else "watching"
+    shiki_rate_set(user, anime_id, fields)
+
+
+def _push_loop() -> None:
+    while True:
+        _push_wake.wait(600)  # не ушло из-за связи - ещё раз через 10 минут
+        _push_wake.clear()
+        try:
+            _push_all()
+        except Exception as e:
+            print("Отправка на Shikimori:", repr(e), flush=True)
+
+
+def _push_all() -> None:
+    for user, mine in shiki_auth()["pending"].items():
+        for anime_id, ep in mine.items():
+            try:
+                with _rate_lock:
+                    _push_one(user, anime_id, ep)
+            except (ValueError, KeyError):
+                pass  # Shikimori отказал по существу - повторять незачем
+            except Exception:
+                continue
+            with _shiki_auth_lock:
+                db = shiki_auth()
+                if db["pending"].get(user, {}).get(anime_id) == ep:
+                    del db["pending"][user][anime_id]
+                    write_private(SHIKI_AUTH_FILE, db)
+
+
+# --- Общая очередь: кто что предлагает посмотреть, остальные оценивают ---
+# queue.json: id аниме -> карточка + {"by": кто предложил, "at": когда, "votes": {ник: 1 или -1}}
+
+QUEUE_FILE = os.path.join(os.path.dirname(DATA_FILE), "queue.json")
+_queue_lock = threading.Lock()
+
+
+def queue_load() -> dict:
+    try:
+        with open(QUEUE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def queue_public(user: str) -> dict:
+    with _queue_lock:
+        items = sorted(queue_load().values(), key=lambda x: -x["at"])
+    with_genres(items)
+    users = load_users()
+    return {"items": items, "me": user_nick(user), "people": [u["nick"] for u in users.values()] or [user_nick(user)]}
+
+
+def queue_edit(user: str, body: dict) -> dict:
+    nick = user_nick(user)
+    action, aid = body.get("action"), str(body.get("id") or "")
+    added, ids = [], []
+    if action == "add":
+        # Текст со ссылками Shikimori: из чата можно вставить сразу все. В ссылке перед номером бывает буква
+        ids = list(dict.fromkeys(re.findall(r"/animes/[a-z]*(\d+)", str(body.get("text") or "")) + ([aid] if aid.isdecimal() else [])))[:50]
+        if not ids:
+            raise ValueError("Нет ссылок на аниме с Shikimori")
+        cards = [shiki_card(a) for a in shiki_get(f"/api/animes?ids={','.join(ids)}&limit=50", 600)]
+        if not cards:
+            raise ValueError("Shikimori не нашёл эти аниме")
+        added = sorted(cards, key=lambda c: ids.index(c["id"]) if c["id"] in ids else 99)
+    with _queue_lock:
+        q = queue_load()
+        fresh = [c for c in added if c["id"] not in q]
+        for i, c in enumerate(fresh):
+            q[c["id"]] = {**c, "by": nick, "at": time.time() - i / 1000, "votes": {nick: 1}}
+        if action == "vote" and aid in q:
+            if body.get("vote") in (1, -1):
+                q[aid]["votes"][nick] = body["vote"]
+            else:
+                q[aid]["votes"].pop(nick, None)
+        elif action == "remove":
+            q.pop(aid, None)
+        tmp = QUEUE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(q, f, ensure_ascii=False)
+        os.replace(tmp, QUEUE_FILE)
+    return {**queue_public(user), "added": len(fresh), "already": len(added) - len(fresh), "missed": len(ids) - len(added)}
 
 
 # --- Совместный просмотр: комнаты, гостевой вход по ссылке, события через Server-Sent Events ---
@@ -1838,9 +2210,10 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
         reordered = False
         if kind in ("play", "pause", "seek", "rate") and fresh and is_member:
             m = room["members"][member]
-            reordered = sent < m.get("act_sent", 0)
+            mark = "rate_sent" if kind == "rate" else "act_sent"  # опоздавшая пауза не старее скорости, это разное
+            reordered = sent < m.get(mark, 0)
             if not reordered:
-                m["act_sent"] = sent
+                m[mark] = sent
         if kind in ("play", "pause", "seek", "episode", "source", "rate"):
             room["last_act"] = now
         # Опоздавшее событие от прошлой серии (play/pause/seek/tick/source с другим ep) не возвращает комнату назад
@@ -1880,6 +2253,19 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
     return out
 
 
+def room_draw(rid: str, member: str, sid: int, points: list) -> None:
+    """Линия маркера: только пересылка остальным, состояние комнаты и файл комнат не трогает."""
+    room = room_get(rid)
+    if not room:
+        raise LookupError("комнаты нет или она закрыта")
+    with room["cond"]:
+        if member not in room["members"]:
+            return
+        for q in room["subs"]:
+            q.append({"type": "draw", "from": member, "sid": sid, "p": points})
+        room["cond"].notify_all()
+
+
 def _room_leave_later(room: dict, rid: str, member: str, name: str, gone: float) -> None:
     """Соединение закрылось: обрыв связи и F5 - не выход. Вышел, если не вернулся за LEAVE_GRACE секунд."""
     def check():
@@ -1906,7 +2292,7 @@ def room_stream(handler, rid: str, member: str, name: str, key: str = "") -> Non
     q = []
     with room["cond"]:
         room["subs"].append(q)
-        if key and key == room.get("host_key") and handler._session() == "owner":
+        if key and key == room.get("host_key") and not handler._is_guest():
             room["host"] = member
         prev = room["members"].get(member) or {}
         back = "gen" in prev  # уже был в комнате: переподключение, а не вход
@@ -2011,7 +2397,8 @@ class AnimeHandler(BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8"))
 
     def _session(self):
-        """"owner" - владелец (пароль), ("guest", room_id) - гость комнаты, None - не вошёл."""
+        """OWNER - хозяин, ник в нижнем регистре - друг со своим логином, ("guest", room_id) - гость комнаты,
+        None - не вошёл."""
         c_hdr = self.headers.get("Cookie")
         m = None
         if c_hdr:
@@ -2027,15 +2414,63 @@ class AnimeHandler(BaseHTTPRequestHandler):
                 _, rid, exp = payload.split(":", 2)
                 if int(exp) > time.time() and room_get(rid):
                     return ("guest", rid)
-            else:
-                return "owner"
-        return "owner" if not ANIME_PASSWORD else None
+            elif payload.startswith("user:"):
+                _, user, mark = payload.split(":", 2)
+                user = urllib.parse.unquote(user)
+                if user_entry(user).get("hash", "")[:12] == mark:
+                    return user
+            elif not load_users():
+                # Вход по общему паролю. С логинами он не действует: им пользовались и друзья
+                return OWNER
+        return OWNER if not ANIME_PASSWORD and not load_users() else None
 
     def _is_authed(self) -> bool:
         return self._session() is not None
 
     def _is_guest(self) -> bool:
         return isinstance(self._session(), tuple)
+
+    def _user(self) -> str:
+        """Чьи данные отдавать и менять; гостю личное не отдаётся раньше."""
+        sess = self._session()
+        if sess is None:
+            raise PermissionError("Вход устарел")  # пароль сменили посреди запроса
+        return sess if isinstance(sess, str) else OWNER
+
+    def _shiki_redirect_uri(self) -> str:
+        proto = self.headers.get("X-Forwarded-Proto") or "http"
+        return f"{proto}://{self.headers.get('Host')}{PREFIX}/api/shikimori/callback"
+
+    def _redirect(self, url: str) -> None:
+        self.send_response(302)
+        self.send_header("Location", url)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _shiki_oauth(self, rel: str, qs: dict) -> None:
+        """Подключение Shikimori: отправить туда за согласием и принять обратно с кодом."""
+        user = self._user()
+
+        def sign(at):
+            return hmac.new(SECRET_KEY, f"shiki:{user}:{at}".encode("utf-8"), hashlib.sha256).hexdigest()
+        if rel == "/api/shikimori/connect":
+            at = int(time.time())
+            self._redirect(SHIKI_BASE + "/oauth/authorize?" + urllib.parse.urlencode({
+                "client_id": shiki_auth()["client"].get("id") or "", "redirect_uri": self._shiki_redirect_uri(),
+                "response_type": "code", "scope": "user_rates", "state": f"{at}.{sign(at)}"}))
+            return
+        at, _, sig = (qs.get("state") or [""])[0].partition(".")
+        try:
+            # Согласие начато этим же человеком и недавно: чужую ссылку с кодом подсунуть нельзя
+            if not at.isdecimal() or time.time() - int(at) > 900 or not hmac.compare_digest(sig, sign(at)):
+                raise PermissionError("Вход устарел, нажми \"Подключить\" ещё раз")
+            if not (qs.get("code") or [""])[0]:
+                raise PermissionError("Доступ к Shikimori не дан")
+            shiki_connect(user, qs["code"][0], self._shiki_redirect_uri())
+            note = "ok"
+        except Exception as e:
+            note = str(e)[:200]
+        self._redirect(f"{PREFIX}/?shiki=" + urllib.parse.quote(note))
 
     def _strip_prefix(self, path: str) -> str:
         if path == PREFIX:
@@ -2119,7 +2554,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "комнаты нет или она закрыта"}, 404)
                 return
             headers = {}
-            if self._session() != "owner":
+            if not isinstance(self._session(), str):
                 headers["Set-Cookie"] = (f"anime_session={make_guest_token(rid)}; Path={PREFIX or '/'}; "
                                          f"Max-Age={ROOM_TTL}; HttpOnly; SameSite=Lax; Secure")
             self._send_json(_room_public(room), 200, headers)
@@ -2128,13 +2563,18 @@ class AnimeHandler(BaseHTTPRequestHandler):
         if rel == "/api/me":
             sess = self._session()
             if not sess:
-                self._send_json({"authed": False}, 401)
+                self._send_json({"authed": False, "accounts": bool(load_users())}, 401)
                 return
             if isinstance(sess, tuple):
-                self._send_json({"authed": True, "guest": sess[1], "settings": default_data()["settings"]})
+                self._send_json({"authed": True, "guest": sess[1], "settings": {"shikimori_nick": ""}})
                 return
-            d = load_data()
-            self._send_json({"authed": True, "settings": d.get("settings", {})})
+            db = shiki_auth()
+            t = db["tokens"].get(sess) or {}
+            shiki = {"ready": bool(db["client"].get("id")), "nick": "" if t.get("broken") else t.get("nick") or ""}
+            if sess == OWNER:
+                shiki["redirect_uri"] = self._shiki_redirect_uri()
+            self._send_json({"authed": True, "settings": load_data(sess).get("settings", {}), "owner": sess == OWNER,
+                             "login": user_nick(sess), "shiki": shiki})
             return
 
         if rel.startswith("/api/"):
@@ -2155,11 +2595,12 @@ class AnimeHandler(BaseHTTPRequestHandler):
 
         if rel == "/api/login":
             body = self._read_json_body()
-            pw = str(body.get("password") or "")
-            if ANIME_PASSWORD and not hmac.compare_digest(pw, ANIME_PASSWORD):
-                self._send_json({"error": "Неверный пароль"}, 401)
+            user = user_login(str(body.get("login") or ""), str(body.get("password") or ""))
+            if user is None:
+                time.sleep(1)  # перебор паролей
+                self._send_json({"error": "Неверный логин или пароль" if load_users() else "Неверный пароль"}, 403)
                 return
-            tok = make_session_token()
+            tok = make_session_token(user)
             cookie = f"anime_session={tok}; Path={PREFIX or '/'}; Max-Age=31536000; HttpOnly; SameSite=Lax; Secure"
             self._send_json({"ok": True}, 200, {"Set-Cookie": cookie})
             return
@@ -2195,17 +2636,28 @@ class AnimeHandler(BaseHTTPRequestHandler):
             return
 
         if self._is_guest():
-            # Гостю не видно личное владельца: история, избранное, списки друзей
+            # Гостю не видно личное владельца: история, избранное, списки друзей, очередь
             if rel == "/api/data":
-                self._send_json(default_data())
+                self._send_json({**default_data(), "settings": {"shikimori_nick": ""}})
+                return
+            if rel.startswith("/api/shikimori/c") or rel == "/api/queue":
+                self._send_json({"error": "Войди под своим логином"}, 403)
                 return
             if rel == "/api/social":
-                self._send_json({"users": [], "items": [], "settings": {}, "error": "Доступно только владельцу"})
+                self._send_json({"users": [], "items": [], "settings": {}, "error": "Войди под своим логином в настройках"})
                 return
             if rel == "/api/home":
                 feed = home_feed()
                 self._send_json({**feed, "continue": [], "watching": [], "awaited": []})
                 return
+        if rel in ("/api/shikimori/connect", "/api/shikimori/callback"):
+            self._shiki_oauth(rel, qs)
+            return
+
+        if rel == "/api/queue":
+            self._send_json(queue_public(self._user()))
+            return
+
         if rel == "/api/search":
             q = (qs.get("q") or [""])[0].strip()
             if not q:
@@ -2215,7 +2667,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
             return
 
         if rel.startswith("/api/anime/") and rel.endswith("/franchise"):
-            self._send_json(shiki_franchise(rel.split("/")[3]))
+            self._send_json(shiki_franchise(rel.split("/")[3], self._user()))
             return
 
         if rel.startswith("/api/anime/"):
@@ -2238,11 +2690,11 @@ class AnimeHandler(BaseHTTPRequestHandler):
             return
 
         if rel == "/api/home":
-            self._send_json(home_feed(bool(qs.get("fresh"))))
+            self._send_json(home_feed(bool(qs.get("fresh")), self._user()))
             return
 
         if rel == "/api/social":
-            self._send_json(social_feed(bool(qs.get("fresh"))))
+            self._send_json(social_feed(bool(qs.get("fresh")), self._user()))
             return
 
         if rel == "/api/genres":
@@ -2265,7 +2717,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
             return
 
         if rel == "/api/watch/sources":
-            order = source_order()
+            order = source_order(self._user())
             self._send_json({"order": order, "titles": {k: SOURCES[k][0] for k in order}})
             return
 
@@ -2336,7 +2788,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
             return
 
         if rel == "/api/data":
-            self._send_json(load_data())
+            self._send_json(load_data(self._user()))
             return
 
         self._send_json({"error": "unknown endpoint"}, 404)
@@ -2344,12 +2796,30 @@ class AnimeHandler(BaseHTTPRequestHandler):
     def _handle_api_post(self, rel: str):
         body = self._read_json_body()
         if rel == "/api/room" and not self._is_guest():
+            # Комнату после сбоя мог уже поднять другой участник - входим в неё, а не заводим вторую
+            room = room_get(str(body.get("id") or ""))
+            if room:
+                self._send_json(_room_public(room))
+                return
             room = room_create(body.get("state") or {}, str(body.get("member") or "owner")[:40],
                                str(body.get("name") or "Хозяин")[:40], str(body.get("id") or ""), str(body.get("key") or ""))
             self._send_json(room)
             return
         if rel.startswith("/api/room/") and rel.endswith("/event"):
             rid = rel.split("/")[3]
+            if body.get("type") == "draw":
+                sid, pts = body.get("sid"), body.get("p")
+                if (type(sid) is not int or not 0 < sid < 2 ** 53 or not isinstance(pts, list) or len(pts) > 400
+                        or len(pts) % 2 or any(type(x) is not int or not -10000 <= x <= 20000 for x in pts)):
+                    self._send_json({"error": "плохое событие"}, 400)
+                    return
+                try:
+                    room_draw(rid, str(body.get("member") or "")[:40], sid, pts)
+                except LookupError as e:
+                    self._send_json({"error": str(e)}, 404)
+                    return
+                self._send_json({"ok": True})
+                return
             # Мусор не портит комнату: известный тип, участник, конечные числа в разумных пределах
             import math
             kinds = {"play", "pause", "seek", "episode", "source", "rate", "tick", "hb", "buffer", "join", "leave"}
@@ -2374,14 +2844,50 @@ class AnimeHandler(BaseHTTPRequestHandler):
             src = str(body.get("src") or "")
             if src in SOURCES:
                 watch_report(src, bool(body.get("ok")))
-            self._send_json({"ok": True, "order": source_order()})
+            self._send_json({"ok": True, "order": source_order(self._user())})
+            return
+
+        user = self._user()
+        if rel == "/api/queue":
+            self._send_json(queue_edit(user, body))
+            return
+        if rel == "/api/shikimori/client" and user == OWNER:
+            with _shiki_auth_lock:
+                db = shiki_auth()
+                db["client"] = {"id": str(body.get("id") or "").strip(), "secret": str(body.get("secret") or "").strip()}
+                write_private(SHIKI_AUTH_FILE, db)
+            self._send_json({"ok": True})
+            return
+        if rel == "/api/shikimori/disconnect":
+            with _shiki_auth_lock:
+                db = shiki_auth()
+                db["tokens"].pop(user, None)
+                db["pending"].pop(user, None)
+                write_private(SHIKI_AUTH_FILE, db)
+            self._send_json({"ok": True})
+            return
+        if rel == "/api/shikimori/rate":
+            aid, status, eps = str(body.get("id") or ""), body.get("status"), body.get("episodes")
+            fields = {k: v for k, v in (("status", status), ("episodes", eps)) if v is not None}
+            if (not aid.isdecimal() or (status is not None and status not in RATE_STATUSES)
+                    or (eps is not None and (type(eps) is not int or not 0 <= eps <= 5000)) or not (fields or body.get("remove"))):
+                self._send_json({"error": "Такое в список Shikimori не записать"}, 400)
+                return
+            with _rate_lock:
+                rate = shiki_rate_set(user, aid, None if body.get("remove") else fields)
+                _push_drop(user, aid)
+            self._send_json({"rate": rate})
             return
 
         with _edit_lock:
-            self._post_data(rel, body)
+            self._post_data(rel, body, user)
+        if rel == "/api/data/watched" and not body.get("watched", True):
+            _push_drop(user, str(body.get("id") or ""), str(body.get("ep") or ""))
+        if rel == "/api/data/progress" and body.get("mark_watched") or rel == "/api/data/watched" and body.get("watched", True):
+            shiki_push(user, str(body.get("id") or ""), str(body.get("ep") or ""))
 
-    def _post_data(self, rel: str, body: dict):
-        d = load_data()
+    def _post_data(self, rel: str, body: dict, user: str):
+        d = load_data(user)
 
         if rel == "/api/data/progress":
             aid = str(body.get("id") or "")
@@ -2404,13 +2910,13 @@ class AnimeHandler(BaseHTTPRequestHandler):
                 wl = set(d["watched"].get(aid) or [])
                 wl.add(str(body.get("ep")))
                 d["watched"][aid] = sorted(wl, key=lambda x: float(x) if x.replace(".", "", 1).isdigit() else 0)
-            save_data(d)
+            save_data(d, user)
             self._send_json({"ok": True})
             return
 
         if rel == "/api/data/history/remove":
             d["history"].pop(str(body.get("id") or ""), None)
-            save_data(d)
+            save_data(d, user)
             self._send_json({"ok": True})
             return
 
@@ -2424,7 +2930,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
             else:
                 wl.discard(ep)
             d["watched"][aid] = sorted(wl, key=lambda x: float(x) if x.replace(".", "", 1).isdigit() else 0)
-            save_data(d)
+            save_data(d, user)
             self._send_json({"ok": True, "watched": d["watched"][aid]})
             return
 
@@ -2435,7 +2941,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
             if body.get("add", True):
                 favs.insert(0, item)
             d["favorites"] = favs
-            save_data(d)
+            save_data(d, user)
             self._send_json({"ok": True, "favorites": favs})
             return
 
@@ -2458,14 +2964,19 @@ class AnimeHandler(BaseHTTPRequestHandler):
             elif action == "remove":
                 aid = str(body.get("id") or "")
                 d["playlists"][name] = [x for x in d["playlists"].get(name, []) if str(x.get("id")) != aid]
-            save_data(d)
+            save_data(d, user)
             self._send_json({"ok": True, "playlists": d["playlists"]})
             return
 
         if rel == "/api/data/settings":
             st = social_settings(d)
             if "shikimori_nick" in body:
-                nick = str(body.get("shikimori_nick") or "").strip() or DEFAULT_NICK
+                nick = str(body.get("shikimori_nick") or "").strip() or user_nick(user)
+                linked = (shiki_auth()["tokens"].get(user) or {}).get("nick")
+                if linked and nick.lower() != linked.lower():
+                    # Иначе на экране был бы один список, а менялся другой
+                    self._send_json({"error": f"Подключён Shikimori {linked}. Другой ник - после отключения"}, 400)
+                    return
                 try:
                     st["shikimori_nick"] = shiki_user(nick)["nickname"]
                 except Exception:
@@ -2487,9 +2998,11 @@ class AnimeHandler(BaseHTTPRequestHandler):
                 st["friends_hidden"] = [str(x).strip() for x in body.get("friends_hidden") or [] if str(x).strip()]
             if "use_shiki_friends" in body:
                 st["use_shiki_friends"] = bool(body.get("use_shiki_friends"))
+            if "shiki_sync" in body:
+                st["shiki_sync"] = bool(body.get("shiki_sync"))
             if "source_lang" in body:
                 st["source_lang"] = "en" if body.get("source_lang") == "en" else "ru"
-            save_data(d)
+            save_data(d, user)
             self._send_json({"ok": True, "settings": d["settings"]})
             return
 
@@ -2558,6 +3071,14 @@ class AnimeHandler(BaseHTTPRequestHandler):
 
 
 def main():
+    if sys.argv[1:2] == ["user"]:
+        # animax.py user <ник на Shikimori> [пароль] [--owner]: завести логин или сменить пароль. Без пароля - случайный
+        args = [a for a in sys.argv[2:] if a != "--owner"]
+        password = args[1] if len(args) > 1 else secrets.token_urlsafe(9)
+        user_save(args[0], password, "--owner" in sys.argv)
+        print(f"{args[0]} {password}")
+        return
+    threading.Thread(target=_push_loop, daemon=True).start()
     server = ThreadingHTTPServer((HOST, PORT), AnimeHandler)
     server.daemon_threads = True
     print(f"AniMax: http://{HOST}:{PORT}{PREFIX}/", flush=True)
