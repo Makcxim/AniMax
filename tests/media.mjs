@@ -36,8 +36,12 @@ function segment(q, name) {
   return Buffer.concat([raw, Buffer.alloc(pad * 188, NULL_PACKET)]);
 }
 
-http.createServer((req, res) => {
+http.createServer(async (req, res) => {
   const u = new URL(req.url, `http://127.0.0.1:${PORT}`), q = u.searchParams;
+  // Тест просит задержать ответ (delay, мс), отказать (fail=1), дать меньше серий (eps=5) или прямой путь, где куски
+  // не приходят (mute=1)
+  if (q.get('delay')) await new Promise((r) => setTimeout(r, Number(q.get('delay'))));
+  if (q.get('fail')) { res.writeHead(500, { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' }); return res.end('{"error":"отказ по просьбе теста"}'); }
   const send = (body, type = 'application/json; charset=utf-8') => {
     const data = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': data.length, 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
@@ -46,7 +50,7 @@ http.createServer((req, res) => {
   if (u.pathname === '/watch/sources') return send({ order: Object.keys(VOICES), titles: { anime365: 'Anime365', anilibria: 'AniLibria', kodik: 'Kodik' } });
   if (u.pathname === '/watch/source') {
     const src = q.get('src');
-    return setTimeout(() => send({ id: src, title: src, lang: 'ru', episodes: EPISODES,
+    return setTimeout(() => send({ id: src, title: src, lang: 'ru', episodes: EPISODES.slice(0, Number(q.get('eps')) || 28),
       voices: VOICES[src].map((title) => ({ id: title, title, type: title === 'Субтитры' ? 'sub' : 'voice', episodes: 28 })) }), src === 'anime365' ? 20 : 300);
   }
   if (u.pathname === '/watch/stream' && q.get('src') === 'anime365') return send({ iframe: 'about:blank', skips: [], streams: [] });
@@ -54,11 +58,14 @@ http.createServer((req, res) => {
     const id = [q.get('src'), q.get('ep'), encodeURIComponent(q.get('voice') || '')].join('/');
     return setTimeout(() => send({ iframe: null, skips: [{ type: 'op', start: 157, end: 242 }],
       streams: Object.keys(BITRATE).sort((a, b) => b - a).map((h) => ({
-        quality: h + 'p', hls: true, urls: { direct: `http://127.0.0.1:${PORT}/media/${h}/${id}/index.m3u8` } })) }), 250);
+        quality: h + 'p', hls: true, urls: q.get('mute')
+          ? { direct: `http://127.0.0.1:${PORT}/media/${h}/mute/index.m3u8`, server: `http://127.0.0.1:${PORT}/media/${h}/${id}/index.m3u8` }
+          : { direct: `http://127.0.0.1:${PORT}/media/${h}/${id}/index.m3u8` } })) }), 250);
   }
   const m = u.pathname.match(/^\/media\/(\d+)\/.+\/(index\.m3u8|seg\d{3}\.ts)$/);
   if (!m || !BITRATE[m[1]] || !fs.existsSync(path.join(DIR, m[2]))) { res.writeHead(404, { 'Access-Control-Allow-Origin': '*' }); return res.end(); }
   if (m[2].endsWith('.m3u8')) return send(fs.readFileSync(path.join(DIR, 'index.m3u8')), 'application/vnd.apple.mpegurl');
+  if (u.pathname.includes('/mute/')) return;  // соединение открыто, байтов нет
   // Задержка и скорость (24 Мбит/с), как у живого сервера: мгновенная отдача занимала весь процессор разбором кусков
   const body = segment(m[1], m[2]), STEP = 150_000;
   res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': body.length, 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });

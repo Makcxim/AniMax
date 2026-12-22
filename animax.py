@@ -133,33 +133,45 @@ def default_data() -> dict:
     }
 
 
+def _read_data(path: str) -> dict:
+    with open(path, "r", encoding="utf-8") as f:
+        d = json.load(f)
+    if not isinstance(d, dict):
+        raise ValueError("в файле данных не словарь")
+    return d
+
+
+def _copy_whole(src: str, dst: str) -> None:
+    """Копия появляется целиком или не появляется: обрыв посреди записи не оставит обрезанный файл."""
+    shutil.copyfile(src, dst + ".tmp")
+    os.replace(dst + ".tmp", dst)
+
+
 def load_data() -> dict:
+    bak = DATA_FILE + ".bak"
     with _data_lock:
-        if not os.path.exists(DATA_FILE):
-            return _data_from_backup()
+        d = None
         try:
-            with open(DATA_FILE, "r", encoding="utf-8") as f:
-                d = json.load(f)
-            base = default_data()
-            for k, v in base.items():
-                if k not in d or not isinstance(d[k], type(v)):
-                    d[k] = v
-            return d
+            d = _read_data(DATA_FILE)
+        except FileNotFoundError:
+            pass
         except ValueError:
-            # Файл повреждён: не начинать с пустого (следующая запись стёрла бы историю), а взять вчерашнюю копию.
-            # Другие ошибки (файл занят) - наверх: запрос не выполнится, но данные останутся целы
             os.replace(DATA_FILE, f"{DATA_FILE}.broken-{int(time.time())}")
-            return _data_from_backup()
-
-
-def _data_from_backup() -> dict:
-    try:
-        with open(DATA_FILE + ".bak", "r", encoding="utf-8") as f:
-            d = {**default_data(), **json.load(f)}
-        shutil.copyfile(DATA_FILE + ".bak", DATA_FILE)
+        if d is None and os.path.exists(bak):
+            # Файла нет или он повреждён - вчерашняя копия, а не пустые данные: их запись стёрла бы историю.
+            # Копия не читается прямо сейчас (занята, сбой диска) - ошибка наверх: запрос не выполнится, но ничего не сотрётся
+            try:
+                d = _read_data(bak)
+                _copy_whole(bak, DATA_FILE)
+            except ValueError:
+                os.replace(bak, f"{bak}.broken-{int(time.time())}")
+        base = default_data()
+        if d is None:
+            return base
+        for k, v in base.items():
+            if k not in d or not isinstance(d[k], type(v)):
+                d[k] = v
         return d
-    except (OSError, ValueError):
-        return default_data()
 
 
 def save_data(data: dict) -> None:
@@ -173,7 +185,7 @@ def save_data(data: dict) -> None:
             # Раз в сутки прежний файл остаётся копией
             bak = DATA_FILE + ".bak"
             if os.path.exists(DATA_FILE) and (not os.path.exists(bak) or time.time() - os.path.getmtime(bak) > 86400):
-                shutil.copyfile(DATA_FILE, bak)
+                _copy_whole(DATA_FILE, bak)
             os.replace(tmp, DATA_FILE)
         except Exception:
             if os.path.exists(tmp):
@@ -546,9 +558,9 @@ def shiki_anime_detail(shiki_id: str) -> dict:
         img = SHIKI_BASE + img
     desc = a.get("description") or ""
     desc = re.sub(r"\[/?[^\]]+\]", "", desc).strip()
-    known = {"id": str(shiki_id)}
-    with_genres([known])
-    genres = known.get("genres") or [g.get("russian") or g.get("name") for g in (a.get("genres") or [])]
+    known = [{"id": str(shiki_id)}]
+    with_genres(known)
+    genres = known[0].get("genres") or [g.get("russian") or g.get("name") for g in (a.get("genres") or [])]
     aired = a.get("aired_on") or ""
     return {
         "id": str(a.get("id")),
@@ -573,8 +585,8 @@ def shiki_user_list(nick: str, fresh: bool = False) -> dict:
     if fresh:
         for path in [p for p in list(_shiki_cache) if "/anime_rates" in p]:
             _shiki_cache.pop(path, None)
-    out = cached_feed("list:" + nick, 600, lambda: _user_list_build(nick), fresh)["data"]
-    return {**out, "genres_pending": with_genres(*out.values())}
+    hit = cached_feed("list:" + nick, 600, lambda: _user_list_build(nick), fresh)
+    return {**hit["data"], "genres_pending": with_genres(*hit["data"].values()), "at": hit["at"]}
 
 
 def _user_list_build(nick: str) -> dict:
@@ -1347,21 +1359,31 @@ def _feed_path(key: str) -> str:
 
 
 def _feed_build(key: str, build) -> dict:
+    began = time.time()
     data = build()
-    hit = {"at": time.time(), "data": data}
-    _feeds[key] = hit
-    os.makedirs(CACHE_DIR, exist_ok=True)
+    hit = {"at": time.time(), "began": began, "data": data}
     tmp = _feed_path(key) + f".{threading.get_ident()}.tmp"
-    with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=5) as f:
-        json.dump(hit, f, ensure_ascii=False)
-    os.replace(tmp, _feed_path(key))
-    # Страниц каталога может набраться много: в памяти последние 60, на диске - за две недели
-    for old in sorted(_feeds, key=lambda k: _feeds[k]["at"])[:-60]:
-        _feeds.pop(old, None)
-    for name in os.listdir(CACHE_DIR):
-        path = os.path.join(CACHE_DIR, name)
-        if time.time() - os.path.getmtime(path) > 14 * 86400:
-            os.unlink(path)
+    try:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=5) as f:
+            json.dump(hit, f, ensure_ascii=False)
+        os.replace(tmp, _feed_path(key))
+        # Страниц каталога может набраться много: на диске - за две недели
+        for name in os.listdir(CACHE_DIR):
+            path = os.path.join(CACHE_DIR, name)
+            if name.endswith(".gz") and time.time() - os.path.getmtime(path) > 14 * 86400:
+                os.unlink(path)
+    except OSError:
+        # Лента уже собрана, диск ей не обязателен
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    with _feeds_lock:
+        _feeds[key] = hit
+        # В памяти - последние 60
+        for old in sorted(_feeds, key=lambda k: _feeds[k]["at"])[:-60]:
+            _feeds.pop(old, None)
     return hit
 
 
@@ -1375,13 +1397,21 @@ def cached_feed(key: str, ttl: int, build, fresh: bool = False) -> dict:
                 hit = _feeds[key] = json.load(f)
         except Exception:
             hit = None
+    with _feeds_lock:
+        lock = _feeds_build.setdefault(key, threading.Lock())
     if fresh or not hit:
-        with _feeds_lock:
-            lock = _feeds_build.setdefault(key, threading.Lock())
         came = time.time()
         with lock:
-            hit = _feeds.get(key)
-            return hit if hit and hit["at"] >= came else _feed_build(key, build)
+            now = _feeds.get(key)
+            # Собрана по нажатию другого запроса или начата вместе с ним; начатая раньше могла взять старые списки
+            if now and (not fresh or now.get("began", 0) >= came - 1):
+                return now
+            try:
+                return _feed_build(key, build)
+            except Exception:
+                if hit:
+                    return hit  # Shikimori не ответил на "Обновить" - остаётся прежняя лента
+                raise
     if time.time() - hit["at"] > ttl:
         with _feeds_lock:
             start = key not in _feeds_busy
@@ -1389,7 +1419,10 @@ def cached_feed(key: str, ttl: int, build, fresh: bool = False) -> dict:
         if start:
             def refresh():
                 try:
-                    _feed_build(key, build)
+                    with lock:
+                        # Пока ждали, могли нажать "Обновить" - его свежую ленту не затираем
+                        if _feeds.get(key, hit)["at"] <= hit["at"]:
+                            _feed_build(key, build)
                 except Exception:
                     pass  # Shikimori недоступен - остаётся прежняя лента
                 finally:
@@ -1411,9 +1444,23 @@ except Exception:
 
 
 def shiki_graphql(query: str) -> dict:
-    r = _requests.post(SHIKI_BASE + "/api/graphql", json={"query": query}, headers=SHIKI_UA, timeout=25)
-    r.raise_for_status()
-    d = r.json()
+    # Теми же выходами по очереди, что и остальные запросы к Shikimori
+    domain = urllib.parse.urlsplit(SHIKI_BASE).hostname
+    d, last_err = None, None
+    for via in get_route_order_for_domain(domain):
+        sp = SOCKS_PROXIES[via]
+        proxy = {"https": f"socks5h://{sp[0]}:{sp[1]}"} if sp else None
+        try:
+            r = _requests.post(SHIKI_BASE + "/api/graphql", json={"query": query}, headers=SHIKI_UA, proxies=proxy, timeout=20)
+            r.raise_for_status()
+            d = r.json()
+        except Exception as e:
+            last_err = e
+            continue
+        remember_route_for_domain(domain, via)
+        break
+    if d is None:
+        raise last_err or ConnectionError(f"{domain} недоступен")
     if d.get("errors"):
         raise RuntimeError("Shikimori: " + str(d["errors"][0].get("message"))[:200])
     return d["data"]
@@ -1445,13 +1492,14 @@ def with_genres(*lists) -> bool:
     """Дописывает карточкам жанры; неизвестные запрашивает в фоне и возвращает True - ответ ещё неполный."""
     missing = []
     for items in lists:
-        for c in items:
+        for i, c in enumerate(items):
             g = _genres.get(str(c.get("id")))
             if g is None:
                 if str(c.get("id")).isdigit():
                     missing.append(str(c["id"]))
             else:
-                c["genres"] = g
+                # Новая карточка, а не правка старой: её в этот момент может отдавать соседний запрос
+                items[i] = {**c, "genres": g}
     if missing:
         threading.Thread(target=_genres_fill, args=(list(dict.fromkeys(missing)),), daemon=True).start()
     return bool(missing)
@@ -1489,7 +1537,15 @@ def shiki_get(path: str, ttl: int = 600):
     hit = _shiki_cache.get(path)
     if hit and hit[1] > time.time():
         return hit[0]
-    data, _, _ = fetch_json(SHIKI_BASE + path, headers=SHIKI_UA)
+    for attempt in range(3):
+        try:
+            data, _, _ = fetch_json(SHIKI_BASE + path, headers=SHIKI_UA)
+            break
+        except ConnectionError as e:
+            # У Shikimori предел 5 запросов в секунду: ждём секунду, как он просит, а не показываем ошибку
+            if "HTTP 429" not in str(e) or attempt == 2:
+                raise
+            time.sleep(1.1)
     for old in [k for k, v in list(_shiki_cache.items()) if v[1] < time.time()]:
         _shiki_cache.pop(old, None)
     _shiki_cache[path] = (data, time.time() + ttl)
@@ -1532,7 +1588,8 @@ def home_feed(fresh: bool = False) -> dict:
     cont = sorted(d.get("history", {}).values(), key=lambda x: -x.get("updated", 0))[:20]
     nick = (d.get("settings") or {}).get("shikimori_nick") or DEFAULT_NICK
     try:
-        out = dict(cached_feed("home:" + nick, 600, lambda: _home_build(nick), fresh)["data"])
+        hit = cached_feed("home:" + nick, 600, lambda: _home_build(nick), fresh)
+        out = {**hit["data"], "at": hit["at"]}
     except Exception:
         # Shikimori не отвечает или ник с опечаткой - "Продолжить" от него не зависит
         out = {"awaited": [], "watching": [], "ongoing": [], "latest": []}
@@ -1856,18 +1913,19 @@ def room_stream(handler, rid: str, member: str, name: str, key: str = "") -> Non
         gen = prev.get("gen") or object()
         room["members"][member] = {**prev, "name": name, "seen": time.time(), "buffering": prev.get("buffering", False),
                                    "conns": prev.get("conns", 0) + 1, "gen": gen, "gone": None}
-    handler.send_response(200)
-    handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
-    handler.send_header("Cache-Control", "no-store")
-    handler.send_header("X-Accel-Buffering", "no")
-    handler.end_headers()
-    handler.close_connection = True
 
     def send(obj):
         handler.wfile.write(("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n").encode("utf-8"))
         handler.wfile.flush()
 
+    # Всё, что пишет в соединение, внутри try: обрыв на заголовках иначе оставлял участника в комнате навсегда
     try:
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("X-Accel-Buffering", "no")
+        handler.end_headers()
+        handler.close_connection = True
         pub = _room_public(room)
         send({"type": "hello", "state": pub["state"], "members": pub["members"], "host": pub["host"], "leader": pub["leader"]})
         room_event(rid, member, name, {"type": "join", "back": back})
@@ -2339,6 +2397,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
                 "duration": float(body.get("duration") or 0),
                 "source": body.get("source") or "",
                 "episodes": body.get("episodes") if isinstance(body.get("episodes"), int) else 0,
+                "aired": body.get("aired") if isinstance(body.get("aired"), int) else 0,
                 "updated": int(time.time()),
             }
             if body.get("mark_watched"):

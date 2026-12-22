@@ -1057,6 +1057,7 @@ button.chip:hover{border-color:var(--accent);color:#fff}
       <span class="legend-item"><span class="legend-dot" style="background:var(--amber)"></span>Запланировано</span>
       <span class="legend-item"><span class="legend-dot" style="background:var(--gray)"></span>Отложено</span>
       <span class="legend-item"><span class="legend-dot" style="background:var(--red)"></span>Брошено</span>
+      <span class="legend-item"><b>↻</b> у ника - готов пересмотреть то, что уже видел</span>
     </div>
     <div id="socialGrid" class="grid social-grid"></div>
   </section>
@@ -1136,7 +1137,6 @@ button.chip:hover{border-color:var(--accent);color:#fff}
           <select id="selPlayer" onchange="onPlayerModeChange()">
             <option value="hls">Встроенный</option>
             <option value="iframe" id="optIframe" disabled>Плеер источника</option>
-            <option value="external">VLC / mpv</option>
           </select>
         </div>
         <div class="ctrl-group">
@@ -1364,19 +1364,22 @@ function toast(msg){
 }
 
 async function apiFetch(path, opts={}){
+  const fail = text => Object.assign(new Error(text), { api: true });
   const res = await fetch(API + path, {
     credentials: 'same-origin',
     headers: opts.body ? {'Content-Type':'application/json'} : {},
     ...opts
-  });
+  }).catch(() => { throw fail('Нет связи с сервером'); });
   if(res.status === 401){
     document.getElementById('loginOverlay').classList.remove('hidden');
-    throw new Error('Требуется вход');
+    throw fail('Требуется вход');
   }
   const data = await res.json().catch(()=>({}));
-  if(!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  if(!res.ok) throw fail(data.error || ('HTTP ' + res.status));
   return data;
 }
+// Действие (любимое, просмотрено, плейлисты) не дошло до сервера - сказать об этом, а не молчать
+window.addEventListener('unhandledrejection', e => { if(e.reason?.api) toast(e.reason.message); });
 
 // --- Release Status & Score Helpers ---
 function getReleaseStatus(item){
@@ -2141,10 +2144,19 @@ async function loadCatalog(reset){
 
 // --- "Продолжить": досмотренный до конца тайтл уходит, после досмотренной серии предлагается следующая ---
 function continueItems(){
+  // У онгоинга следующая серия предлагается, когда она вышла: число вышедших свежее в лентах, чем в истории
+  const aired = new Map();
+  const seen = c => aired.set(String(c.id), Math.max(aired.get(String(c.id)) || 0, getReleaseStatus(c) === 'released'
+    ? Number(c.episodes_total || c.episodes) || Infinity : Number(c.episodes_aired) || 0));
+  ['watching', 'ongoing', 'latest', 'awaited'].forEach(k => (state.home?.[k] || []).forEach(seen));
+  Object.values(state.shikiList || {}).flat().forEach(seen);
   return Object.values(state.data.history)
     .map(h => {
       if(!isEpisodeWatched(h.id, h.ep)) return h;
       if(h.episodes && Number(h.ep) >= h.episodes) return null;
+      // Свежих данных нет - числу из истории верим 6 дней: онгоинги выходят раз в неделю
+      const out = Math.max(h.aired || 0, aired.get(String(h.id)) || 0), old = !aired.get(String(h.id)) && Date.now() / 1000 - h.updated > 6 * 86400;
+      if(out && !old && Number(h.ep) >= out) return null;
       return { ...h, ep: String(Number(h.ep) + 1), time: 0 };
     }).filter(Boolean).sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 20);
 }
@@ -2491,10 +2503,10 @@ async function loadShikiList(force=false, silent=false){
   if(state.shikiList) renderShikiGrid();
   else grid.innerHTML = Array(10).fill('<div class="skeleton skel-grid-card"></div>').join('');
   try{
-    const { genres_pending, ...list } = await apiFetch('/shikimori/list?nick=' + encodeURIComponent(nick) + (force ? '&fresh=1' : ''));
+    const { genres_pending, at, ...list } = await apiFetch('/shikimori/list?nick=' + encodeURIComponent(nick) + (force ? '&fresh=1' : ''));
     state.shikiList = list;
     cachePut('list', list);
-    refreshLater('list', { genres_pending }, () => loadShikiList(false, true));
+    refreshLater('list', { genres_pending, at }, () => loadShikiList(false, true));
     state.shikiWatchedMap = {};
     Object.values(state.shikiList).flat().forEach(it => {
       state.shikiWatchedMap[String(it.id)] = Number(it.episodes_watched || 0);
@@ -2650,6 +2662,7 @@ async function openAnime(id, explicitEp=null, fromHash=false){
   state.playToken++;
   const load = ++state.loadToken;
   state.openId = id;
+  state.autoQuality = null;
   state.iframeOnly = new Set();
   state.wantPlay = false;
   state.waitSource = false;
@@ -2677,7 +2690,7 @@ async function openAnime(id, explicitEp=null, fromHash=false){
     state.sourcePref = pref.sourcePref || 'auto';
     state.voiceKey = pref.voiceKey || '';
     state.quality = pref.quality || '';
-    state.playerMode = pref.playerMode || 'hls';
+    state.playerMode = pref.playerMode === 'iframe' ? 'iframe' : 'hls';
     document.getElementById('selPlayer').value = state.playerMode;
 
     // У онгоинга показываем вышедшие серии, а не весь план: невышедшую включить нельзя
@@ -2862,7 +2875,6 @@ async function loadAllSources(animeId, startEp){
     state.sourceOrder.forEach(src => { state.sourceData[src] = { loading: true }; });
     renderSourceStrip();
 
-    let startedPlayback = false;
     const promises = state.sourceOrder.map(async src => {
       try{
         const res = await apiFetch(`/watch/source?src=${encodeURIComponent(src)}&shikimori_id=${encodeURIComponent(animeId)}`);
@@ -2880,26 +2892,25 @@ async function loadAllSources(animeId, startEp){
       renderSourceStrip();
       syncEpisodesFromSources();
       renderVoiceMenu();
-      // Ответил после запуска - становится запасным, если текущий источник сломается
       const late = state.sourceData[src];
-      if(startedPlayback && state.sourcePref === 'auto' && !late.error && sourceHasEp(late, state.curEp)
-        && !(state.autoCandidates || []).some(c => c.src === src))
-        state.autoCandidates.push({ src, voice: matchVoiceForSource(src, state.curEp) || pickDefaultVoice(late) });
-
-      // Серия - та, что выбрана сейчас: пока источники отвечали, могли нажать другую
-      if(!startedPlayback || state.waitSource){
-        const ready = state.sourcePref !== 'auto' ? src === state.sourcePref && !state.sourceData[src].error : findFirstReadyAutoSource(state.curEp);
-        if(ready){
-          startedPlayback = true;
-          playEpisode(state.curEp, true);
+      if(state.playedFor === token){
+        // Серия уже запущена (сама или нажатием): поздний источник только запасной. Кандидаты кончились - пробуем его сразу
+        if(state.sourcePref === 'auto' && !late.error && sourceHasEp(late, state.curEp) && !state.autoCandidates.some(c => c.src === src)){
+          state.autoCandidates.push({ src, voice: matchVoiceForSource(src, state.curEp) || pickDefaultVoice(late) });
+          if(state.waitSource === 'more'){ state.waitSource = false; tryCandidate(state.autoCandidates.length - 1, state.playToken); }
         }
+        return;
       }
+      // Серия - та, что выбрана сейчас: пока источники отвечали, могли нажать другую
+      const ready = state.sourcePref !== 'auto' ? src === state.sourcePref && !late.error : findFirstReadyAutoSource(state.curEp);
+      if(ready) playEpisode(state.curEp, true);
     });
 
     await Promise.all(promises);
     if(token !== state.loadToken) return;
-    if(state.waitSource) playEpisode(state.curEp, !state.wantPlay);
-    if(!startedPlayback){
+    // Ответили все, рабочего среди них нет - встроенный плеер или ошибка
+    if(state.waitSource === 'more'){ state.waitSource = false; tryCandidate(state.autoCandidates.length, state.playToken); return; }
+    if(state.playedFor !== token){
       const anyOk = state.sourceOrder.some(s => state.sourceData[s] && !state.sourceData[s].error);
       if(anyOk) playEpisode(state.curEp, true);
       else setRouteBadge('Нет доступных источников', 'err');
@@ -3094,9 +3105,9 @@ function selectVoice(key, title){
 function replayHere(){
   if(!state.curEp) return;
   if(state.streamEp === state.curEp){
-    state.pendingSeek = videoEl.currentTime || 0;
+    state.pendingSeek = videoEl.currentTime || state.pendingSeek || 0;
     playEpisode(state.curEp, videoEl.paused && !state.room);
-  } else playEpisode(state.curEp, true);
+  } else playEpisode(state.curEp, !state.room);  // в комнате выбор - для всех
 }
 
 // Озвучка по умолчанию: популярные русские студии, потом любая озвучка, потом субтитры
@@ -3143,6 +3154,7 @@ function pickSource(src){
 function onQualityChange(){
   // Запоминается название, а не номер в списке: у другого источника номер значит другое качество
   state.quality = getSelectedStream()?.quality || '';
+  state.autoQuality = null;
   saveSourcePref(state.anime.id);
   const v = document.getElementById('videoEl');
   state.pendingSeek = v.currentTime || 0;
@@ -3154,7 +3166,6 @@ function onQualityChange(){
 function onPlayerModeChange(){
   state.playerMode = document.getElementById('selPlayer').value;
   saveSourcePref(state.anime.id);
-  if(state.playerMode === 'external'){ openExternalPlayer(); return; }
   startStreamPlayback();
 }
 function onRouteChange(){
@@ -3175,6 +3186,7 @@ function resetSkips(){
 }
 
 async function playEpisode(ep, fromOpen=false){
+  saveProgress(false);  // место в прошлой серии - пока плеер ещё на ней
   state.noAutoplay = !!fromOpen && !state.wantPlay;
   state.wantPlay = false;
   state.preloadAbort?.abort();  // что успело загрузиться, плеер возьмёт из памяти
@@ -3219,7 +3231,8 @@ async function playEpisode(ep, fromOpen=false){
     // Источники ещё проверяются - серия включится, когда ответит первый подходящий
     stopPlayback();
     state.waitSource = true;
-    state.wantPlay = !fromOpen;
+    state.playedFor = 0;  // эта серия ещё не запускалась: запустит ответивший источник
+    state.wantPlay = !state.noAutoplay;
     setRouteBadge('Проверяю источники...', 'warn');
     return;
   }
@@ -3229,6 +3242,8 @@ async function playEpisode(ep, fromOpen=false){
     return;
   }
 
+  state.playedFor = state.loadToken;
+  state.iframeFallback = null;
   state.autoCandidates = candidates;
   state.autoCandidateIdx = 0;
   await tryCandidate(0, state.playToken);
@@ -3237,6 +3252,20 @@ async function playEpisode(ep, fromOpen=false){
 async function tryCandidate(idx, token){
   if(token !== state.playToken) return;
   if(idx >= state.autoCandidates.length){
+    if(state.sourcePref === 'auto' && state.sourceOrder.some(s => state.sourceData[s]?.loading)){
+      stopPlayback();
+      state.waitSource = 'more';
+      setRouteBadge('Проверяю остальные источники...', 'warn');
+      return;
+    }
+    const fb = state.iframeFallback;
+    if(fb && !state.room){
+      state.activeSource = fb.src; state.iframeUrl = fb.url;
+      document.getElementById('optIframe').disabled = false;
+      renderSourceStrip();
+      renderIframe();
+      return;
+    }
     stopPlayback();
     setRouteBadge('Все источники недоступны', 'err');
     toast('Не удалось запустить видео ни на одном источнике');
@@ -3283,16 +3312,9 @@ async function tryCandidate(idx, token){
       if(state.iframeUrl && !state.room){
         // Чужой встроенный плеер - без истории, качества и комнат: только если своего видео нет ни у кого
         state.iframeOnly.add(cand.src);
-        if(state.sourcePref === 'auto'){
-          if(state.autoCandidates.slice(idx + 1).some(c => !state.iframeOnly.has(c.src))){ tryCandidate(idx + 1, token); return; }
-          if(state.sourceOrder.some(s => state.sourceData[s]?.loading)){
-            state.waitSource = true;
-            state.wantPlay = !state.noAutoplay;
-            setRouteBadge('Проверяю источники...', 'warn');
-            return;
-          }
-        }
-        renderIframe();
+        if(state.sourcePref !== 'auto'){ renderIframe(); return; }
+        state.iframeFallback = state.iframeFallback || { src: cand.src, url: state.iframeUrl };
+        tryCandidate(idx + 1, token);
         return;
       }
       reportSource(cand.src, false);
@@ -3328,9 +3350,9 @@ function prefetchNextEpisode(){
   const cand = (state.autoCandidates || [])[state.autoCandidateIdx || 0];
   if(next === undefined || !cand || !sourceHasEp(state.sourceData[cand.src], next)) return;
   const key = streamKey(cand.src, state.anime.id, String(next), cand.voice || '');
-  if(streamPrefetch.has(key)) return;
+  if(streamPrefetch.has(key) || Date.now() - (state.prefetchFailAt || 0) < 30000) return;
   const promise = apiFetch(`/watch/stream?src=${encodeURIComponent(cand.src)}&shikimori_id=${encodeURIComponent(state.anime.id)}&ep=${encodeURIComponent(next)}&voice=${encodeURIComponent(cand.voice || '')}`);
-  promise.catch(() => streamPrefetch.delete(key));
+  promise.catch(() => { streamPrefetch.delete(key); state.prefetchFailAt = Date.now(); });
   streamPrefetch.set(key, { at: Date.now(), promise });
 }
 
@@ -3342,7 +3364,15 @@ function reportSource(src, ok){
 
 async function fetchAniSkip(malId, ep, token){
   try{
-    const res = await apiFetch(`/skip?mal_id=${encodeURIComponent(malId)}&ep=${encodeURIComponent(ep)}&duration=1440`);
+    // База ищет по длине серии: ждём настоящую, у коротких серий и фильмов она не 24 минуты
+    let dur = 0;
+    for(let i = 0; i < 80 && !dur; i++){
+      if(token !== state.playToken) return;
+      if(state.streamEp === String(ep)) dur = Math.round(videoEl.duration || 0);
+      if(!dur) await new Promise(r => setTimeout(r, 250));
+    }
+    if(!dur) return;
+    const res = await apiFetch(`/skip?mal_id=${encodeURIComponent(malId)}&ep=${encodeURIComponent(ep)}&duration=${dur}`);
     if(token === state.playToken && res.skips && res.skips.length && String(state.curEp) === String(ep)){
       state.skips = res.skips;
       renderSkipMarkers();
@@ -3365,8 +3395,11 @@ function populateQualities(){
   });
   let pick = state.streams.findIndex(s => s.quality === state.quality);
   if(pick < 0) pick = 0;
-  sel.value = String(pick);
   state.quality = state.streams[pick].quality || '';
+  // Сниженное из-за интернета качество держится до смены тайтла, выбор пользователя при этом не меняется
+  const low = state.streams.findIndex(s => s.quality === state.autoQuality);
+  if(low >= 0 && parseInt(state.streams[low].quality) < parseInt(state.streams[pick].quality)) pick = low;
+  sel.value = String(pick);
 }
 
 function getSelectedStream(){
@@ -3402,30 +3435,35 @@ const CachedLoader = window.Hls && class extends Hls.DefaultConfig.loader {
   }
 };
 async function preloadNext(){
-  if(localStorage.getItem('anime_preload') === '0' || !state.hls || state.streamEp !== state.curEp || document.hidden && videoEl.paused) return;
+  if(!state.hls || state.streamEp !== state.curEp || document.hidden && videoEl.paused) return;
   const dur = videoEl.duration || 0, left = dur - videoEl.currentTime;
-  // Сначала текущая серия: до конца меньше 4 минут и она загружена на минуту вперёд или целиком
-  if(!dur || left > 240 || roomAhead() < Math.min(60, left - 2) || !hasNextEpisode()) return;
+  if(!dur || left > 240 || !hasNextEpisode()) return;
   const idx = state.episodes.findIndex(e => String(e) === String(state.curEp)), next = String(state.episodes[idx + 1]);
   const cand = (state.autoCandidates || [])[state.autoCandidateIdx || 0];
   if(!cand) return;
-  const key = streamKey(cand.src, state.anime.id, next, cand.voice || '');
-  if(state.preloadKey === key) return;
+  // Ссылка, взятая в начале серии, к её концу протухает - берём заново, даже если сама предзагрузка выключена
+  const link = streamKey(cand.src, state.anime.id, next, cand.voice || ''), old = streamPrefetch.get(link);
+  if(old && Date.now() - old.at > 8 * 60 * 1000) streamPrefetch.delete(link);
+  prefetchNextEpisode();
+  // Видео - когда текущая серия загружена на минуту вперёд или целиком
+  if(localStorage.getItem('anime_preload') === '0' || roomAhead() < Math.min(60, left - 2)) return;
+  const quality = getSelectedStream()?.quality, key = [link, quality, state.activeRoute].join('|');
+  const linkReady = streamPrefetch.get(link)?.promise;
+  if(state.preloadKey === key || !linkReady) return;  // ссылки ещё нет (сбой, пауза перед повтором) - в следующий раз
+  if(state.preloadFor !== key){ state.preloadFor = key; state.preloadTry = 0; }
   state.preloadKey = key;
   segCache.clear();
   const stop = state.preloadAbort = new AbortController();
   try{
-    // Ссылка, взятая в начале серии, к её концу протухает - берём заново
-    const old = streamPrefetch.get(key);
-    if(old && Date.now() - old.at > 8 * 60 * 1000) streamPrefetch.delete(key);
-    prefetchNextEpisode();
-    const res = await streamPrefetch.get(key)?.promise;
-    const st = (res?.streams || []).find(s => s.quality === state.quality) || res?.streams?.[0];
+    const res = await linkReady;
+    const good = r => { if(!r.ok) throw new Error('HTTP ' + r.status); return r; };
+    const st = (res?.streams || []).find(s => s.quality === quality) || res?.streams?.[0];
     const url = st?.hls && st.urls[state.activeRoute];
     if(!url) return;
     const base = new URL(url, location.href).href;
-    const lines = (await (await fetch(base, { signal: stop.signal })).text()).split('\n').map(x => x.trim());
-    if(lines.some(x => x.startsWith('#EXT-X-STREAM-INF'))) return;
+    const lines = (await good(await fetch(base, { signal: stop.signal })).text()).split('\n').map(x => x.trim());
+    // Список качеств или куски одного большого файла - не наш случай: скачался бы весь файл
+    if(lines.some(x => /^#EXT-X-(STREAM-INF|BYTERANGE)/.test(x))) return;
     // Начало серии, а с автопропуском - сразу место после опенинга
     const op = document.getElementById('chkAutoSkip').checked && (res.skips || []).find(s => s.type === 'op' && Number(s.start) <= 3);
     const from = op ? Number(op.end) : 0;
@@ -3434,26 +3472,30 @@ async function preloadNext(){
       if(line.startsWith('#EXTINF:')) len = parseFloat(line.slice(8)) || 0;
       else if(line && !line.startsWith('#')){
         if(t + len > from && t < from + SEG_AHEAD){
-          const seg = new URL(line, base).href, r = await fetch(seg, { signal: stop.signal });
-          if(r.ok) segCache.set(seg, await r.arrayBuffer());
+          const seg = new URL(line, base).href, r = good(await fetch(seg, { signal: stop.signal }));
+          segCache.set(seg, await r.arrayBuffer());
         }
         t += len;
         if(t >= from + SEG_AHEAD) break;
       }
     }
-  }catch{ /* не вышло - серия загрузится как обычно */ }
+  }catch{
+    // Сбой сети - ещё две попытки; не вышло - серия загрузится как обычно
+    if(!stop.signal.aborted && (state.preloadTry = (state.preloadTry || 0) + 1) < 3) state.preloadKey = '';
+  }
 }
 setInterval(preloadNext, 4000);
 
 // --- Интернет не успевает за качеством - на ступень ниже ---
 function lowerQuality(){
-  if(localStorage.getItem('anime_auto_quality') === '0' || !state.streams?.length || state.reconnectTimer || state.reconnecting
+  if(localStorage.getItem('anime_auto_quality') === '0' || !state.streams?.length || state.reconnectTimer || state.reconnecting || state.streamEp !== state.curEp
     || Date.now() - (state.lowerAt || 0) < 20000) return false;
   const sel = document.getElementById('selQuality'), h = s => parseInt(s?.quality) || 0;
   const now = h(getSelectedStream());
   const next = state.streams.map((s, i) => ({ i, q: h(s) })).filter(x => x.q && x.q < now).sort((a, b) => b.q - a.q)[0];
   if(!next) return false;
   state.lowerAt = Date.now();
+  state.autoQuality = state.streams[next.i].quality;
   sel.value = String(next.i);
   // Выбор пользователя не меняется: следующее аниме снова начнёт с него
   state.pendingSeek = state.room ? roomExpectedPosition() : videoEl.currentTime || 0;
@@ -3473,14 +3515,28 @@ setInterval(() => {
 
 // Стою без кадров дольше 8 с, а кусок качается; или два куска подряд грузились дольше, чем играются
 setInterval(() => {
-  const stuck = state.hls && state.streamEp === state.curEp && videoEl.readyState < 3 && !nearEnd() && (!videoEl.paused || state.room?.buffering)
-    && (state.loadingFrag?.stats?.loaded || 0) > 0;
-  if(!stuck){ state.stuckAt = 0; return; }
-  state.stuckAt = state.stuckAt || Date.now();
+  const stuck = state.hls && state.streamEp === state.curEp && videoEl.readyState < 3 && !nearEnd() && (!videoEl.paused || state.room?.buffering);
+  // Новый поток (переподключились, сменили качество) - отсчёт сначала
+  if(!stuck || state.stuckHls !== state.hls){ state.stuckAt = state.stuckTick = 0; state.stuckHls = state.hls; return; }
+  const now = Date.now(), loaded = state.loadingFrag?.stats?.loaded || 0, tick = now - (state.stuckTick || now);
+  state.stuckTick = now;
+  if(!state.stuckAt || loaded !== state.stuckBytes){ state.stuckBytes = loaded; state.stuckMoveAt = now; }
+  state.stuckAt = state.stuckAt || now;
+  // Байты не идут - это обрыв, а не медленный интернет: переподключаемся (в комнате этим занята сверка)
+  if(now - state.stuckMoveAt > 3000 || !navigator.onLine){
+    state.stuckAt += tick;  // простой не считается медленной загрузкой, но и уже накопленное ожидание не обнуляет
+    if(!state.room && now - state.stuckMoveAt > 15000 && !state.reconnectTimer && navigator.onLine){
+      state.stuckMoveAt = now;
+      // С этого выхода не пришло ни куска - следующий выход, а не тот же самый заново
+      if(!state.skipRoute?.()) reconnectStream(state.playToken);
+    }
+    return;
+  }
   // В комнате остальные ждут: с новым качеством отсчёт ожидания начинается заново
   if(Date.now() - state.stuckAt > 8000 && lowerQuality()){ state.stuckAt = 0; if(state.roomBufSince) state.roomBufSince = Date.now(); }
 }, 1000);
-function noteFragSpeed(frag){
+function noteFragSpeed(frag, hls){
+  if(state.hls !== hls || state.streamEp !== state.curEp) return;  // хвост прошлой серии
   const l = frag.stats.loading, sec = (l.end - l.start) / 1000;
   state.slowFrags = frag.duration > 2 && sec > frag.duration * 1.1 ? (state.slowFrags || 0) + 1 : 0;
   if(state.slowFrags >= 2 && roomAhead() < 20 && lowerQuality()) state.slowFrags = 0;
@@ -3499,6 +3555,7 @@ function stopPlayback(){
   clearInterval(state.progressTimer);
   if(state.hls){ state.hls.destroy(); state.hls = null; }
   state.loadingFrag = null;
+  state.slowFrags = 0;
   const v = document.getElementById('videoEl');
   v.pause();
   v.oncanplay = null;
@@ -3568,8 +3625,8 @@ function tryRouteIndex(st, chain, idx, token){
   if(idx >= chain.length){
     if(state.reconnecting){ reconnectStream(token); return; }
     reportSource(state.activeSource, false);
-    if(state.sourcePref === 'auto' && state.autoCandidateIdx + 1 < state.autoCandidates.length){
-      toast(`${state.sourceTitles[state.activeSource] || state.activeSource} не ответил, пробую следующий...`);
+    if(state.sourcePref === 'auto'){
+      if(state.autoCandidateIdx + 1 < state.autoCandidates.length) toast(`${state.sourceTitles[state.activeSource] || state.activeSource} не ответил, пробую следующий...`);
       tryCandidate(state.autoCandidateIdx + 1, token);
     } else {
       setRouteBadge('Все выходы недоступны', 'err');
@@ -3593,6 +3650,18 @@ function tryRouteIndex(st, chain, idx, token){
     tryRouteIndex(st, chain, idx + 1, token);
   };
   // Последний путь к этому источнику ждём дольше: медленный ответ лучше ухода на чужой встроенный плеер
+  // Плейлист отдался, а само видео нет - следующий выход
+  // Что делал зритель, пока ждал (нажал пуск, перемотал), сохраняется
+  const restore = () => {
+    started = false; state.pendingSeek = videoEl.currentTime || wantSeek; state.reconnecting = wasReconnecting;
+    state.noAutoplay = wasNoAutoplay && videoEl.paused;
+  };
+  state.skipRoute = () => {
+    if(!started || gotFrag || token !== state.playToken) return false;
+    restore();
+    failNext();
+    return true;
+  };
   state.failoverTimer = setTimeout(failNext, chain.slice(idx + 1).some(r => st.urls[r]) ? 8000 : 20000);
 
   const onReady = () => {
@@ -3644,7 +3713,7 @@ function tryRouteIndex(st, chain, idx, token){
     hls.loadSource(url);
     hls.attachMedia(v);
     hls.on(Hls.Events.MANIFEST_PARSED, onReady);
-    hls.on(Hls.Events.FRAG_LOADED, (_, d) => { state.reconnectTry = 0; noteFragSpeed(d.frag); });
+    hls.on(Hls.Events.FRAG_LOADED, (_, d) => { state.reconnectTry = 0; noteFragSpeed(d.frag, hls); });
     // Какой кусок качается сейчас: по его байтам видно, что медленная загрузка идёт, а не зависла
     hls.on(Hls.Events.FRAG_LOADING, (_, d) => { state.loadingFrag = d.frag; });
     // Продолжение с истории или перемотка попадает на 0,1-0,3 с раньше загруженного куска: на паузе плеер так и
@@ -3653,7 +3722,7 @@ function tryRouteIndex(st, chain, idx, token){
     hls.on(Hls.Events.ERROR, (_, data) => {
       if(!data.fatal) return;
       // Плейлист отдался, а само видео нет - пробуем следующий выход, а не переподключаемся к этому же
-      if(started && !gotFrag){ started = false; state.pendingSeek = wantSeek; state.reconnecting = wasReconnecting; state.noAutoplay = wasNoAutoplay; }
+      if(started && !gotFrag) restore();
       if(!started){ failNext(); return; }
       if(data.type === Hls.ErrorTypes.MEDIA_ERROR){ hls.recoverMediaError(); return; }
       reconnectStream(token);
@@ -4411,7 +4480,9 @@ function startProgressSaver(){
 }
 // Позиция пишется раз в 10 с, а ещё на паузе и при уходе со страницы: короткий просмотр тоже попадает в "Продолжить".
 // progressDirty - после прошлой записи видео шло: открыть серию и не смотреть - не просмотр
-videoEl.addEventListener('timeupdate', () => { if(!videoEl.paused && !videoEl.seeking) state.progressDirty = true; });
+videoEl.addEventListener('timeupdate', () => { if(!videoEl.paused && !videoEl.seeking){ state.progressDirty = true; state.playedEp = state.anime?.id + ':' + state.streamEp; } });
+// Перемотка на паузе - тоже новое место, если эту серию уже смотрели
+videoEl.addEventListener('seeked', () => { if(state.streamEp && state.playedEp === state.anime?.id + ':' + state.streamEp) state.progressDirty = true; });
 videoEl.addEventListener('pause', () => saveProgress(false));
 window.addEventListener('pagehide', () => saveProgress(false));
 document.addEventListener('visibilitychange', () => { if(document.hidden) saveProgress(false); });
@@ -4424,7 +4495,8 @@ async function saveProgress(forceWatched){
   const markW = forceWatched || (dur > 0 && cur / dur >= 0.85);
   // Тайтл и серия запоминаются до запроса: пока он идёт, плеер мог уйти на следующую серию
   const a = state.anime, ep = String(state.curEp);
-  const rec = { id: a.id, title: a.russian || a.name, poster: a.poster, ep, time: cur, duration: dur, episodes: a.episodes_total || 0 };
+  const rec = { id: a.id, title: a.russian || a.name, poster: a.poster, ep, time: cur, duration: dur, episodes: a.episodes_total || 0,
+    aired: a.status === 'ongoing' ? a.episodes_aired || 0 : 0 };
   // Сначала у себя: главная рисует "Продолжить" сразу, не дожидаясь ответа сервера
   state.data.history[String(a.id)] = { ...rec, updated: Date.now()/1000 };
   try{
@@ -4559,9 +4631,11 @@ function roomSetAway(on){
 async function roomRecreate(){
   if(!state.room || state.roomRecreating) return;
   state.roomRecreating = true;
+  const was = state.room;
   try{
     const room = await apiFetch('/room', { method: 'POST', body: JSON.stringify({ id: state.room.id, key: roomOwnerKey(),
       member: roomMemberId(), name: roomName(), state: { ...roomPlaybackFields(), playing: !videoEl.paused } }) });
+    if(state.room !== was) return;  // за это время вышли
     joinRoom(room.id);
     toast('Комната восстановлена');
   }catch{}
@@ -4570,9 +4644,10 @@ async function roomRecreate(){
 
 // Поток молчит - проверить, жива ли комната, и переподключиться
 async function roomReconnect(){
-  const id = state.room.id;
+  const room = state.room, id = room.id;
   try{
     const r = await fetch(API + '/room/' + encodeURIComponent(id), { credentials: 'same-origin' });
+    if(state.room !== room) return;  // за это время вышли
     if(r.ok) joinRoom(id);
     else if(!state.me?.guest) roomRecreate();
     else renderRoomBar('Комната пропала, жду, пока хозяин её вернёт…');
@@ -4645,7 +4720,14 @@ function leaveRoom(silent=false){
   state.roomForce = null;
   document.getElementById('roomBar').classList.add('hidden');
   document.getElementById('cpRoomBtn').classList.remove('on');
-  if(!silent) toast('Вышел из комнаты');
+  if(!silent){
+    // Выход окончательный: признаки прошлой комнаты не уходят в новую, F5 обратно не возвращает
+    state.roomFailed = state.roomAway = state.roomFollowing = state.roomLocalEpisode = false;
+    state.roomAwaitSrcAt = state.roomNoBufferUntil = 0;
+    const q = new URLSearchParams(location.search);
+    if(q.has('room')){ q.delete('room'); history.replaceState(null, '', location.pathname + (String(q) ? '?' + q : '') + location.hash); }
+    toast('Вышел из комнаты');
+  }
 }
 
 function roomExpectedPosition(){
@@ -4736,7 +4818,7 @@ function handleRoomMsg(m){
         roomSetBuffering(true);
         state.pendingSeek = st.position || 0;
         openAnime(st.anime_id, st.ep);
-      } else if(!sameEp || (m.type === 'source' && m.from !== roomMemberId() && st.src && !sameSrc)){
+      } else if(!sameEp || (st.src && !sameSrc && (m.type === 'source' ? m.from !== roomMemberId() : m.type === 'hello' && before && state.playedFor === state.loadToken))){
         state.roomFollowing = true;
         roomSetBuffering(true);
         state.pendingSeek = st.position || 0;
@@ -4943,9 +5025,10 @@ function roomDriftCheck(){
   const st = state.room.state;
   const base = st.rate || 1;
   // Серия кончилась, а следующую никто не включил: в момент конца ведущий как раз менялся. Включает нынешний
-  if((videoEl.ended || nearEnd()) && state.streamEp === state.curEp && leader && st.playing && String(st.ep) === String(state.curEp) && document.getElementById('chkAutoNext').checked && hasNextEpisode()){
+  if((videoEl.ended || nearEnd()) && state.streamEp === state.curEp && leader && st.playing && String(st.ep) === String(state.curEp)){
     state.roomEndedAt = state.roomEndedAt || Date.now();
-    if(Date.now() - state.roomEndedAt > 6000){ state.roomEndedAt = 0; stepEpisode(1); return; }
+    // Следующей нет или автопереход выключен - общая пауза, иначе комната вечно "играет"
+    if(Date.now() - state.roomEndedAt > 6000){ state.roomEndedAt = 0; finishStep(); return; }
   } else state.roomEndedAt = 0;
   const me = roomMemberId();
   const others = (state.room.members || []).some(x => x.buffering && x.id !== me);
@@ -5149,14 +5232,27 @@ videoEl.addEventListener('playing', () => {
 videoEl.addEventListener('canplay', () => { if(state.room && state.room.buffering && !state.roomFollowing && roomReadyEnough()) { roomSetBuffering(false); roomSyncPlayState(); } });
 {
   const origPlayEpisode = playEpisode;
-  playEpisode = async function(ep){
+  playEpisode = async function(ep, fromOpen){
+    // Серия запускается сама после F5 или входа по ссылке, а комната уже на ней (или ещё не ответила): догоняем,
+    // а не объявляем её всем заново с начала
+    const rs = state.room?.state;
+    if(state.room && !state.roomFollowing && fromOpen
+      && (!rs || (String(rs.anime_id) === String(state.anime?.id) && String(rs.ep) === String(ep)))){
+      state.roomFollowing = true;
+      roomSetBuffering(true);
+      if(rs) state.pendingSeek = roomExpectedPosition();
+    }
     if(state.room && !state.roomFollowing){
       state.roomLocalEpisode = true;
       state.roomForce = null;
       roomSetBuffering(true);
       const sameEp = String(ep) === String(state.curEp);
-      if(sameEp) state.pendingSeek = videoEl.currentTime || 0;
-      roomSend('episode', { ...roomPlaybackFields(), ep: String(ep), position: sameEp ? (videoEl.currentTime || 0) : 0,
+      // Место - с плеера, только если в нём уже эта серия; плеер упал или ещё пуст - у комнаты, если она на этой же серии.
+      // Иначе в новую серию или другое аниме переехало бы время прошлой
+      const same = rs && String(rs.anime_id) === String(state.anime?.id) && String(rs.ep) === String(ep);
+      const here = sameEp ? (state.streamEp === state.curEp && videoEl.currentTime) || (same ? roomExpectedPosition() : 0) : 0;
+      if(sameEp) state.pendingSeek = here;
+      roomSend('episode', { ...roomPlaybackFields(), ep: String(ep), position: here,
         playing: sameEp ? !!state.room.state?.playing : true, src: null, voice: null });
     }
     return origPlayEpisode.apply(this, arguments);

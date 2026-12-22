@@ -56,7 +56,7 @@ async function restartServer() { killServer(); await new Promise((r) => setTimeo
 // ---------- браузерные участники ----------
 function bootScript(name, o) {
   const cfg = JSON.stringify({ name, member: o.member || null, autoSkip: !!o.autoSkip, autoNext: o.autoNext !== false,
-    unmuted: !!o.unmuted, skips: o.skips || null });
+    unmuted: !!o.unmuted, skips: o.skips || null, media: o.media || '' });
   return `(()=>{ if(window.top!==window) return; const C=${cfg};
   try{ if(!sessionStorage.getItem('__booted')){ sessionStorage.setItem('__booted','1');
     if(C.member) sessionStorage.setItem('anime_member',C.member);
@@ -72,7 +72,7 @@ function bootScript(name, o) {
     window.__postLog.push([Date.now(),ty]); } }catch(e){}
     // MEDIA - локальный источник (tests/media.mjs) вместо настоящих
     const M=${JSON.stringify(process.env.MEDIA || '')}, w=M&&/\\/api(\\/watch\\/(sources|source|stream)\\b.*)$/.exec(String(u));
-    if(w) return F.call(this, M+w[1], {credentials:'omit'});
+    if(w) return F.call(this, M+w[1]+(C.media?new Function('u','return ('+C.media+')')(w[1]):''), {credentials:'omit'});
     return F.apply(this,arguments) };
   new MutationObserver(rs=>{ for(const r of rs){ if(r.target&&r.target.id==='toast'&&r.target.textContent)
     window.__toasts.push([Date.now(),r.target.textContent]); } }).observe(document,{subtree:true,childList:true,characterData:true});
@@ -996,6 +996,75 @@ def(101, 'ведущий меняется в момент конца серии:
   const end = await waitFor(A, 'videoEl.ended', 45000), t0 = Date.now(); const ok = await waitFor(A, `state.curEp === '6' && videoEl.readyState >= 3 && !videoEl.paused`, 30000);
   const t = (Date.now() - t0) / 1000; await sleep(3000); const eps = await Promise.all([A, B].map((X) => X.ev('state.curEp'))), d = await delta([A, B]);
   return V(`серия кончилась ${end}; следующая через ${fx(t, 1)} с; серии ${eps.join('/')}; Δ ${fx(d.d)} с`, [['перешли', ok], ['одна серия', eps.every((x) => x === '6')], ['Δ<1.5', d.d < 1.5]]);
+}, { t: 170000 });
+
+// --- Источники и плеер: находки итогового ревью ---
+const slow = (src, ms) => `/watch\\/source\\?src=${src}&/.test(u)?'&delay=${ms}':''`;
+def(102, 'источники: ранний клик по серии, поздний источник, встроенный плеер последним', async () => {
+  const c = []; let A = await open('A', BASE, { media: slow('anime365', 4000) }); await waitFor(A, `typeof openAnime==='function' && !!state.me && !!state.data`, 30000);
+  await A.ev(`openAnime('52991','2'); 1`); await waitFor(A, `Object.values(state.sourceData).filter(d=>!d.loading).length>=2`, 40000); await A.ev(`playEpisode('9'); 1`);
+  await waitFor(A, `state.streamEp==='9' && !videoEl.paused && videoEl.readyState>=3`, 15000); const r0 = Number(await reloads(A)); await sleep(5500);
+  const r1 = Number(await reloads(A)), pz = await A.ev('videoEl.paused'), se = await A.ev('state.streamEp'); c.push([`клик до ответа первого источника: серия ${se}, пауза ${pz}, запусков ${r0} -> ${r1}`, r1 === r0 && pz === false && se === '9']); await disposeX(A);
+  A = await open('A', BASE, { media: `/watch\\/source\\?src=kodik&/.test(u)?'&delay=4000':/stream\\?src=anilibria&/.test(u)?'&fail=1':''` }); await waitFor(A, `typeof openAnime==='function' && !!state.me && !!state.data`, 30000);
+  await A.ev(`openAnime('52991','5'); 1`); const late = await waitFor(A, `state.streamEp==='5' && state.activeSource==='kodik' && videoEl.readyState>=3`, 15000);
+  c.push(['рабочий источник ответил последним - играет он', late]); await disposeX(A);
+  A = await open('A', BASE, { media: `/stream\\?src=(anilibria|kodik)&/.test(u)?'&fail=1':''` }); await waitFor(A, `typeof openAnime==='function' && !!state.me && !!state.data`, 30000);
+  await A.ev(`openAnime('52991','5'); 1`); const ifr = await waitFor(A, `!document.getElementById('iframeEl').classList.contains('hidden') && state.activeSource==='anime365'`, 15000);
+  c.push(['свои источники сломались - открылся встроенный плеер', ifr]);
+  return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
+}, { t: 150000 });
+def(103, 'F5 у гостя, источники отвечают медленно: комната не отматывается', async () => {
+  const sc = await scene([]); const { A } = sc; const B = await sc.join('B', { media: slow('(anime365|anilibria|kodik)', 1800) }); await sleep(4000);
+  const p0 = Number(await A.ev('videoEl.currentTime')), t0 = Date.now(); await B.cmd('Page.reload'); await sleep(2000);
+  const back = await waitFor(B, `!!(state.room && videoEl.readyState>=3 && !videoEl.paused)`, 40000); await sleep(5000);
+  const ps = await postsOf([B], t0, 'episode', 'source', 'seek'), d = await delta([A, B]), min = Math.min(...(await samples(A, t0)).map((r) => r[2]));
+  return V(`B вернулся ${back}; команд комнате от B ${ps.n}; A был на ${fx(p0, 0)}, ниже ${fx(min, 0)} не опускался; Δ ${fx(d.d)} с`, [['вернулся', back], ['B не командует', ps.n === 0], ['A не отмотан', min >= p0 - 1.5], ['Δ<1.5', d.d < 1.5]]);
+}, { t: 150000 });
+def(104, 'последняя серия кончилась при смене ведущего: общая пауза', async () => {
+  const sc = await scene(['B']); const { A, B } = sc; await A.ev(`playEpisode('28'); 1`); await waitFor(B, `state.streamEp==='28' && videoEl.readyState>=3 && !videoEl.paused`, 30000); await sleep(1500);
+  for (const X of [A, B]) await X.ev(`roomIsLeader = ((f) => () => { if (!videoEl.ended) return f(); window.__e = window.__e || Date.now(); return Date.now() - window.__e > 2000 && f(); })(roomIsLeader); 1`);
+  await A.ev('state.userActAt = Date.now(); videoEl.currentTime = videoEl.duration - 10; 1'); await waitFor(A, 'videoEl.ended', 40000);
+  const ok = await waitFor(A, 'state.room.state.playing === false', 15000); await sleep(1500);
+  return V(`комната на паузе ${ok}; серия ${await A.ev('state.curEp')}, место ${fx(Number(await A.ev('state.room.state.position')), 0)} с`, [['на паузе', ok], ['серия та же', (await A.ev('state.curEp')) === '28']]);
+}, { t: 150000 });
+def(105, 'место при смене серии и на паузе, качество до смены тайтла, обрыв сети, выход из комнаты', async () => {
+  const c = []; const A = await page(); await openEp(A, '52991', '5'); const hist = () => J(A, `state.data.history['52991']||{}`);
+  await A.ev('videoEl.play(); videoEl.currentTime = 400; 1'); await sleep(4500); await A.ev(`stepEpisode(1); 1`); let h = await hist();
+  c.push([`место серии 5 сохранено при переходе (${h.ep}: ${fx(h.time, 0)})`, h.ep === '5' && h.time > 401]);
+  await waitFor(A, `state.streamEp==='6' && !videoEl.paused && videoEl.currentTime>1`, 15000); await sleep(1500); await A.ev('videoEl.pause(); 1'); await sleep(800); await A.ev('videoEl.currentTime = 900; 1'); await waitFor(A, '!videoEl.seeking && videoEl.readyState>=3', 15000); await A.ev(`showTab('home'); 1`); await sleep(1000); h = await hist();
+  c.push([`перемотка на паузе сохранена (${fx(h.time, 0)})`, h.ep === '6' && Math.abs(h.time - 900) < 2]);
+  await A.ev(`openAnime('52991','6'); 1`); await sleep(500); await A.ev('state.lowerAt = 0; lowerQuality(); 1'); await waitFor(A, `videoEl.readyState>=3`, 15000); const q1 = await A.ev('getSelectedStream().quality'); await A.ev('stepEpisode(1); 1'); await waitFor(A, `state.streamEp==='7' && videoEl.readyState>=3`, 15000);
+  c.push([`сниженное качество держится (${q1} -> ${await A.ev('getSelectedStream().quality')}), выбор прежний`, q1 !== '1080p' && (await A.ev('getSelectedStream().quality')) === q1 && (await A.ev('state.quality')) === '1080p']);
+  await A.ev(`onQualityChange(); videoEl.play(); 1`); await sleep(3000); const src = await A.ev('state.activeSource'); await net(A, { offline: true }); await A.ev('videoEl.currentTime = 1200; 1'); await sleep(21000); const qd = await A.ev(`state.autoQuality || 'нет'`); await net(A, {});
+  const back = await waitFor(A, 'videoEl.readyState>=3 && videoEl.currentTime>=1198', 40000); const src2 = await A.ev('state.activeSource'); c.push([`обрыв 21 с: вернулось ${back}, снижение качества ${qd}, источник ${src} -> ${src2}, место ${fx(Number(await A.ev('videoEl.currentTime')), 0)}`, back && qd === 'нет' && src2 === src]);
+  await disposeX(A); const sc = await scene(['B']); await sc.B.ev('state.roomFailed = true; leaveRoom(); 1');
+  c.push(['после выхода в адресе нет комнаты, признаки сброшены', !(await sc.B.ev('location.search')).includes('room') && !(await sc.B.ev('!!state.roomFailed'))]);
+  return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
+}, { t: 220000 });
+def(106, 'серия есть только у позднего источника; немой выход; "Продолжить" у онгоингов; чужая перемотка', async () => {
+  const c = []; let A = await open('A', BASE, { media: `/source\\?src=(anilibria|anime365)&/.test(u)?'&eps=5':/source\\?src=kodik&/.test(u)?'&delay=6000':''` }); await waitFor(A, `typeof openAnime==='function' && !!state.me && !!state.data`, 30000);
+  await A.ev(`openAnime('52991','2'); 1`); await waitFor(A, `state.streamEp==='2' && videoEl.readyState>=3`, 40000); await A.ev(`playEpisode('9'); 1`); await sleep(300); const wait = await A.ev('String(state.waitSource)');
+  const late = await waitFor(A, `state.streamEp==='9' && state.activeSource==='kodik' && !videoEl.paused && videoEl.readyState>=3`, 15000); c.push([`серия 9 есть только у позднего источника: ждали ${wait}, играет ${late}`, late]); await disposeX(A);
+  A = await open('A', BASE, { media: `/watch\\/stream/.test(u)?'&mute=1':''` }); await waitFor(A, `typeof openAnime==='function' && !!state.me && !!state.data`, 30000); await A.ev(`openAnime('52991','5'); 1`); await waitFor(A, `state.streamEp==='5'`, 15000); await A.ev('videoEl.play(); 1'); const t0 = Date.now();
+  const alt = await waitFor(A, `videoEl.readyState>=3 && state.activeRoute==='server'`, 45000); c.push([`прямой путь молчит - перешёл на сервер за ${((Date.now() - t0) / 1000).toFixed(0)} с: ${alt}`, alt]);
+  const now = `Date.now()/1000`; await A.ev(`state.data.watched={'71':['11'],'72':['3'],'73':['3']}; state.data.history={'71':{id:'71',title:'a',ep:'11',episodes:12,aired:11,updated:${now}},'72':{id:'72',title:'b',ep:'3',episodes:0,aired:3,updated:${now}},'73':{id:'73',title:'c',ep:'3',episodes:0,aired:3,updated:${now}-7*86400}}; state.data.watched['74']=['24']; state.data.history['74']={id:'74',title:'d',ep:'24',episodes:0,aired:23,updated:${now}}; state.home={...(state.home||{}),latest:[{id:'71',status:'released',episodes:12,episodes_aired:12}]}; state.shikiList={on_hold:[{id:'74',status:'on_hold',aired_status:'released',episodes_total:24,episodes_aired:0}]}; 1`);
+  const got = await A.ev(`JSON.stringify(continueItems().map(h=>h.id+':'+h.ep).sort())`); c.push([`"Продолжить": финал вышел, свежая серия скрыта, через неделю предложена ${got}`, got === '["71:12","73:4"]']);
+  await A.ev(`state.playedEp='999:5'; state.progressDirty=false; videoEl.pause(); videoEl.currentTime=700; 1`); await waitFor(A, '!videoEl.seeking', 10000); await sleep(500); c.push(['перемотка без просмотра в историю не пишется', (await A.ev('state.progressDirty')) === false]);
+  return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
+}, { t: 170000 });
+def(107, 'источник выбран в комнате, когда плеер упал: все переходят, место прежнее', async () => {
+  const sc = await scene(['B']); const { A, B } = sc; const t0 = Number(await A.ev('videoEl.currentTime')), at = Date.now();
+  await B.ev(`stopPlayback(); pickSource('kodik'); 1`); const ok = await Promise.all([A, B].map((X) => waitFor(X, `state.activeSource==='kodik' && videoEl.readyState>=3 && !videoEl.paused`, 30000))); await sleep(4000);
+  const d = await delta([A, B]); return V(`перешли ${ok.join('/')}; было ${fx(t0, 0)}, стало ${fx(d.pos[0], 0)} через ${((Date.now() - at) / 1000).toFixed(0)} с; Δ ${fx(d.d)} с`, [['оба на новом источнике', ok.every(Boolean)], ['не отмотало', d.pos[0] > t0 - 2], ['Δ<1.5', d.d < 1.5]]);
+}, { t: 150000 });
+def(108, 'в комнате открыли другое аниме, выбрали источник во время смены серии: время прошлой не переезжает', async () => {
+  const sc = await scene(['B']); const { A, B } = sc; const c = [];
+  await A.ev(`openAnime('5114','5'); 1`); const ok = await Promise.all([A, B].map((X) => waitFor(X, `String(state.anime?.id)==='5114' && state.streamEp==='5' && videoEl.readyState>=3 && !videoEl.paused`, 45000))); await sleep(3000); let d = await delta([A, B]);
+  c.push([`другое аниме, та же серия 5: перешли ${ok.join('/')}, место ${d.pos.map((x) => fx(x, 0)).join('/')}`, ok.every(Boolean) && d.pos.every((x) => x < 30) && d.d < 1.5]);
+  await A.ev('state.userActAt = Date.now(); videoEl.currentTime = 1200; 1'); await sleep(6000); await A.ev(`stepEpisode(1); pickSource('kodik'); 1`);
+  const ok2 = await Promise.all([A, B].map((X) => waitFor(X, `state.streamEp==='6' && state.activeSource==='kodik' && videoEl.readyState>=3 && !videoEl.paused`, 40000))); await sleep(3000); d = await delta([A, B]);
+  c.push([`источник во время смены серии: перешли ${ok2.join('/')}, место ${d.pos.map((x) => fx(x, 0)).join('/')}`, ok2.every(Boolean) && d.pos.every((x) => x < 40) && d.d < 1.5]);
+  return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
 }, { t: 170000 });
 
 // --- Плеер и страница ---
