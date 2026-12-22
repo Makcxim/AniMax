@@ -1425,6 +1425,7 @@ ROOM_TTL = 6 * 3600
 _rooms = {}
 _rooms_lock = threading.Lock()
 _rooms_saved_at = 0.0
+_rooms_save_lock = threading.Lock()
 ROOMS_FILE = os.path.join(os.path.dirname(DATA_FILE), "rooms.json")
 
 
@@ -1437,13 +1438,14 @@ def _clean_name(name) -> str:
 def rooms_save() -> None:
     """Комнаты переживают перезапуск сервера: сохраняется общее состояние, без участников и подписок."""
     global _rooms_saved_at
-    with _rooms_lock:
-        data = {k: {"state": r["state"], "host": r["host"], "updated": r["updated"]} for k, r in _rooms.items()}
-    tmp = ROOMS_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
-    os.replace(tmp, ROOMS_FILE)
-    _rooms_saved_at = time.time()
+    with _rooms_save_lock:
+        with _rooms_lock:
+            data = {k: {"state": dict(r["state"]), "host": r["host"], "updated": r["updated"]} for k, r in _rooms.items()}
+        tmp = ROOMS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, ROOMS_FILE)
+        _rooms_saved_at = time.time()
 
 
 def rooms_load() -> None:
@@ -1457,9 +1459,13 @@ def rooms_load() -> None:
         if now - r.get("updated", 0) > ROOM_TTL:
             continue
         st = dict(r.get("state") or {})
-        if st.get("playing") and st.get("at"):
-            st["position"] = st.get("position", 0) + (now - st["at"]) * st.get("rate", 1)
-        st["playing"] = False  # после перезапуска все стоят, пока кто-то не нажмёт плей
+        # Короткий перезапуск (выкладка) - комната продолжает играть, у зрителей ничего не дёргается.
+        # Долгий простой - пауза на последней известной позиции, без прибавления времени простоя
+        down = now - (st.get("at") or now)
+        if st.get("playing") and down < 30:
+            st["position"] = st.get("position", 0) + down * st.get("rate", 1)
+        else:
+            st["playing"] = False  # после перезапуска все стоят, пока кто-то не нажмёт плей
         st["at"] = now
         _rooms[rid] = {"id": rid, "state": st, "members": {}, "host": r.get("host"), "subs": [],
                        "updated": r.get("updated", now), "cond": threading.Condition()}
@@ -1469,11 +1475,14 @@ def _room_public(room: dict) -> dict:
     now = time.time()
     st = dict(room["state"])
     # Пока кто-то грузит, общее время стоит: все ждут его
-    waiting = any(v.get("buffering") and now - v["seen"] < 60 for v in room["members"].values())
+    waiting = any(v.get("buffering") and now - v["seen"] < 60 and now - (v.get("bsince") or now) < 30
+                  for v in room["members"].values())
     if st.get("playing") and st.get("at") and not waiting:
         st["position"] = st.get("position", 0) + (now - st["at"]) * st.get("rate", 1)
     st["at"] = now
-    members = [{"id": k, "name": v["name"], "buffering": bool(v.get("buffering"))}
+    members = [{"id": k, "name": v["name"],
+                "buffering": bool(v.get("buffering")) and now - (v.get("bsince") or now) < 30,
+                "failed": bool(v.get("failed"))}
                for k, v in room["members"].items() if now - v["seen"] < 60]
     return {"id": room["id"], "state": st, "members": members, "host": room["host"]}
 
@@ -1522,17 +1531,41 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
         buffering = bool(event.get("buffering")) if kind == "buffer" else prev.get("buffering", False)
         # Ушедший не возвращается в список "призраком" через собственное событие leave
         if kind == "leave":
-            room["members"].pop(member, None)
+            if (room["members"].get(member) or {}).get("conns", 0) <= 0:
+                room["members"].pop(member, None)
+        elif member not in room["members"]:
+            pass
         else:
-            room["members"][member] = {"name": name, "seen": now, "buffering": buffering}
-        if kind in ("play", "pause", "seek", "episode", "source", "rate", "tick"):
-            for key in ("anime_id", "title", "poster", "ep", "src", "voice", "position", "rate"):
+            # Время начала загрузки: застрявшего дольше 30 с комната больше не ждёт
+            bsince = (prev.get("bsince") or now) if buffering else None
+            failed = bool(event.get("failed")) if kind == "buffer" else prev.get("failed", False)
+            room["members"][member] = {**prev, "name": name, "seen": now, "buffering": buffering and not failed,
+                                       "bsince": bsince, "failed": failed}
+        # Тик ведущего, отправленный до чужого действия, приходит после него и вернул бы всех на старое место
+        stale_tick = kind == "tick" and now - room.get("last_act", 0) < 2.5
+        if kind in ("play", "pause", "seek", "episode", "source", "rate"):
+            room["last_act"] = now
+        # Опоздавшее событие от прошлой серии (play/pause/seek/tick/source с другим ep) не возвращает комнату назад
+        other_ep = "ep" in event and str(event.get("ep")) != str(st.get("ep")) and kind not in ("episode",)
+        fields = {"episode": ("anime_id", "title", "poster", "ep", "src", "voice", "position"),
+                  "source": ("src", "voice", "position"), "rate": ("rate",),
+                  "play": ("position",), "pause": ("position",), "seek": ("position",), "tick": ("position",)}.get(kind, ())
+        if kind in ("play", "pause", "seek", "episode", "source", "rate", "tick") and not stale_tick and not other_ep:
+            for key in fields:
                 if key in event:
                     st[key] = event[key]
+            # Позиция измерена отправителем в момент sent (время сервера) - время в пути до сервера не теряется
+            sent = event.get("sent")
+            if "position" in event and isinstance(sent, (int, float)) and 0 <= now - sent < 3:
+                st["position"] = float(event["position"]) + (now - sent) * st.get("rate", 1) if st.get("playing") or kind == "play" else st["position"]
             if kind == "play":
                 st["playing"] = True
-            elif kind in ("pause", "episode", "source"):
-                st["playing"] = kind != "pause" and bool(event.get("playing", st.get("playing")))
+                st["wait"] = ""
+            elif kind == "pause":
+                st["playing"] = False
+                st["wait"] = str(event.get("text") or "")[:200]
+            elif kind in ("episode", "source"):
+                st["playing"] = bool(event.get("playing", st.get("playing")))
             st["at"] = now
         room["updated"] = now
         out = {"type": kind, "from": member, "name": name, "state": _room_public(room)["state"],
@@ -1556,7 +1589,8 @@ def room_stream(handler, rid: str, member: str, name: str) -> None:
     with room["cond"]:
         room["subs"].append(q)
         prev = room["members"].get(member) or {}
-        room["members"][member] = {"name": name, "seen": time.time(), "buffering": prev.get("buffering", False)}
+        room["members"][member] = {**prev, "name": name, "seen": time.time(), "buffering": prev.get("buffering", False),
+                                   "conns": prev.get("conns", 0) + 1}
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
     handler.send_header("Cache-Control", "no-store")
@@ -1595,11 +1629,15 @@ def room_stream(handler, rid: str, member: str, name: str) -> None:
             # Подписки - списки, сравнивать только по идентичности: list.remove убирал первую равную,
             # то есть чужую пустую очередь, и другой участник переставал получать события
             room["subs"][:] = [x for x in room["subs"] if x is not q]
-            room["members"].pop(member, None)
-        try:
-            room_event(rid, member, name, {"type": "leave"})
-        except KeyError:
-            pass
+            m = room["members"].get(member)
+            if m:
+                m["conns"] = max(0, m.get("conns", 1) - 1)
+            gone = not m or m["conns"] <= 0
+        if gone:
+            try:
+                room_event(rid, member, name, {"type": "leave"})
+            except LookupError:
+                pass
 
 
 rooms_load()
@@ -1935,6 +1973,15 @@ class AnimeHandler(BaseHTTPRequestHandler):
             return
         if rel.startswith("/api/room/") and rel.endswith("/event"):
             rid = rel.split("/")[3]
+            # Мусор не портит комнату: известный тип, участник, конечные числа в разумных пределах
+            import math
+            kinds = {"play", "pause", "seek", "episode", "source", "rate", "tick", "hb", "buffer", "join", "leave"}
+            pos, rate = body.get("position", 0), body.get("rate", 1)
+            if (body.get("type") not in kinds or not str(body.get("member") or "").strip()
+                    or not isinstance(pos, (int, float)) or not math.isfinite(pos) or not 0 <= pos <= 6 * 3600
+                    or not isinstance(rate, (int, float)) or not math.isfinite(rate) or not 0.25 <= rate <= 4):
+                self._send_json({"error": "плохое событие"}, 400)
+                return
             try:
                 out = room_event(rid, str(body.get("member") or "")[:40], str(body.get("name") or "Гость")[:40], body)
             except LookupError as e:
