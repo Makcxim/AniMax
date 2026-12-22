@@ -9,9 +9,10 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+<script src="hls.min.js"></script>
 <style>
 :root{
+  color-scheme:dark;
   --bg:#090a0f;
   --bg2:#12141e;
   --bg3:#1a1e2c;
@@ -33,7 +34,7 @@
   --header-h:64px;
   --bnav-h:62px;
 }
-*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+*{box-sizing:border-box;margin:0;padding:0;scrollbar-width:thin;scrollbar-color:#3a4059 transparent;-webkit-tap-highlight-color:transparent}
 html{scroll-behavior:smooth}
 body{
   background:var(--bg);
@@ -599,7 +600,6 @@ section{animation:fadeIn .22s ease}
 }
 .toggle{display:inline-flex;align-items:center;gap:6px;cursor:pointer;user-select:none;color:var(--muted);font-size:13px}
 .toggle input{width:16px;height:16px;accent-color:var(--accent)}
-.kbd-hint{font-size:11px;color:var(--muted);margin-top:8px}
 
 .ep-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:8px;max-height:300px;overflow:auto;padding:4px 0}
 .ep-btn{
@@ -696,9 +696,8 @@ section{animation:fadeIn .22s ease}
   .cp-vol-range{display:none}
   .cp-time{font-size:12px}
   .toast{bottom:calc(var(--bnav-h) + 14px)}
-  .kbd-hint{display:none}
 }
-.card{color:inherit;text-decoration:none;display:block}
+.card{color:inherit;text-decoration:none}
 .pill-rw{background:transparent;border:none;color:var(--muted);padding:0 4px;font-size:14px;cursor:pointer;opacity:.6}
 .pill-rw.on{color:var(--accent);opacity:1;font-weight:700}
 .cp-spinner{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -753,6 +752,102 @@ section{animation:fadeIn .22s ease}
   color:#fff;border:none;border-radius:999px;padding:8px 16px;font-size:13px;font-weight:600;cursor:pointer;
   box-shadow:0 8px 24px rgba(0,0,0,.5)}
 .cp-unmute.hidden{display:none}
+/* Источники - одна строка: авто, доступные, недоступные */
+.src-label{color:var(--muted);align-self:center;margin-right:2px}
+.source-status-strip button.src-chip{padding:6px 12px;font-size:12.5px}
+.src-chip.auto.active,.src-chip.active{background:rgba(124,92,255,.25);border-color:var(--accent);color:#fff}
+.src-chip.playing .src-dot{background:var(--accent2);box-shadow:0 0 0 3px rgba(124,92,255,.35)}
+.src-chip.fail{text-decoration:none;opacity:.5}
+.more-btn{align-self:flex-end;padding:8px 12px}
+.route-hint{font-size:12px;color:var(--muted);align-self:center;max-width:420px}
+.i-btn{width:30px;height:30px;padding:0;border-radius:50%;font-weight:700;font-style:italic;font-family:Georgia,serif;flex:none}
+/* Окно подсказок */
+.help-box{max-width:460px}
+.help-box h4{font-size:12px;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);margin:6px 0 2px}
+.help-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:7px 0;border-bottom:1px solid var(--border);font-size:14px}
+.help-row:last-child{border-bottom:none}
+.help-row span:last-child{display:flex;gap:5px;flex:none}
+kbd{background:var(--bg4);border:1px solid var(--border-hi);border-bottom-width:3px;border-radius:7px;padding:2px 9px;
+  font:600 12.5px/1.5 'Inter',system-ui,sans-serif;min-width:30px;text-align:center}
+.help-touch{display:none}
+@media(pointer:coarse){ .help-touch{display:block} }
+/* Порядок просмотра: полные названия, соседние части сразу, остальные по кнопке */
+.franchise{margin-bottom:24px}
+.fr-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:10px}
+.fr-head h3{margin:0}
+.fr-head .fr-pos{color:var(--muted);font-size:13px;margin-right:auto}
+.fr-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px}
+.fr-item{width:auto;display:flex;align-items:center;gap:12px;padding:8px 12px 8px 8px}
+.fr-item img{width:46px;height:65px;border-radius:7px;flex:none}
+.fr-num{position:static;background:none;color:var(--muted);min-width:20px;text-align:center;padding:0;font-size:13px;flex:none}
+.fr-item.current .fr-num{color:var(--accent2)}
+.fr-item .fr-body{padding:0;min-width:0}
+.fr-item .fr-name{display:block;overflow:visible;font-size:13.5px;line-height:1.3}
+/* Плеер: крупная кнопка пуска и сообщение с повтором */
+.cp-big{position:absolute;inset:0;margin:auto;width:76px;height:76px;border-radius:50%;z-index:6;padding:0 0 0 6px;
+  font-size:30px;background:rgba(124,92,255,.88);border:none;color:#fff;box-shadow:0 10px 34px rgba(0,0,0,.55)}
+.cp-big:hover{background:var(--accent)}
+.cp-error{position:absolute;inset:0;z-index:7;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
+  text-align:center;padding:20px;background:rgba(0,0,0,.72)}
+.cp-big.hidden,.cp-error.hidden{display:none}
+.desc{max-height:none;overflow:visible}
+.desc.clamp{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.desc-more{align-self:flex-start;background:none;border:none;padding:0;color:var(--accent2);font-size:13px}
+.card-rm{position:absolute;top:8px;right:8px;width:32px;height:32px;padding:0;border-radius:50%;background:rgba(0,0,0,.72);
+  border:none;color:#fff;font-size:13px;z-index:3;opacity:0}
+.card:hover .card-rm,.card-rm:focus{opacity:1}
+@media(hover:none){ .card-rm{opacity:.9} }
+@media(max-width:768px){
+  .source-status-strip{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-right:-12px;padding-right:12px}
+  .source-status-strip button.src-chip{flex:none;padding:9px 13px}
+  .detail-hero{grid-template-columns:92px 1fr;gap:12px;align-items:start}
+  .detail-poster{max-width:none}
+  .detail-meta h1{font-size:18px}
+  .desc.clamp{-webkit-line-clamp:3}
+  .detail-meta .actions{width:100%}
+  .ctrl-voice{flex:1 1 100%}
+  .fr-list{grid-template-columns:1fr}
+  .cp-btn{min-width:40px;height:40px}
+  /* Серия, озвучка и качество есть под видео и над ним - в узком плеере остаются пуск, звук, время и полный экран */
+  .video-wrap:not(:fullscreen) #cpVoiceBtn,.video-wrap:not(:fullscreen) #cpQualBtn,.video-wrap:not(:fullscreen) #cpEpBtn{display:none}
+  .cp-big{width:58px;height:58px;font-size:23px;padding-left:4px;bottom:34px}
+  .detail-meta .chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  .detail-meta .chip{flex:none}
+  .detail-meta .actions button{flex:1 1 auto}
+  .player-footer button.small{min-height:40px}
+  .search-suggest{position:fixed;left:12px;right:12px;top:56px;min-width:0}
+}
+/* Жанры и каталог */
+.genre-btn.on{border-color:var(--accent);background:rgba(124,92,255,.2);color:#fff}
+.genre-box{max-width:620px}
+.genre-group{font-size:12px;color:var(--muted);margin:4px 0 8px}
+.genre-list{display:flex;flex-wrap:wrap;gap:8px}
+.genre-list button{padding:7px 13px;border-radius:999px;font-size:13px}
+.genre-list button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.genre-list button small{color:var(--muted);font-size:11px}
+.genre-list button.on small{color:rgba(255,255,255,.75)}
+.home-genres{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 0 24px;padding-bottom:2px}
+.home-genres button{flex:none;border-radius:999px;padding:8px 15px;font-size:13px}
+button.chip{cursor:pointer}
+button.chip:hover{border-color:var(--accent);color:#fff}
+.more-wrap{display:flex;justify-content:center;margin:22px 0}
+.fresh-at{color:var(--muted);font-size:12.5px;margin-left:auto;margin-right:10px}
+/* Настройки */
+.set-h{font-size:12px;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);margin-top:8px}
+.set-row{display:flex;align-items:center;justify-content:space-between;gap:16px;font-size:14px}
+.set-row>span{min-width:0}
+.set-row small,.set-note{display:block;color:var(--muted);font-size:12px;line-height:1.4}
+.set-row select{min-width:150px;max-width:190px;flex:none}
+.set-row input[type=checkbox]{width:20px;height:20px;flex:none;accent-color:var(--accent)}
+#settingsModal .modal-box{max-width:520px}
+@media(max-width:768px){
+  #socialTabs,#shikiTabs,#rowStatusTabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  #socialTabs button,#shikiTabs button,#rowStatusTabs button{flex:none}
+  .user-pill .pill-rm,.settings-chip button,.pill-rw{min-width:32px;min-height:32px}
+  #settingsModal{padding:0;align-items:flex-end}
+  #settingsModal .modal-box,#genreModal .modal-box{max-width:none;border-radius:18px 18px 0 0}
+  #genreModal{padding:0;align-items:flex-end}
+}
 </style>
 </head>
 <body>
@@ -769,37 +864,87 @@ section{animation:fadeIn .22s ease}
   </form>
 </div>
 
+<!-- Подсказки по управлению -->
+<div id="helpModal" class="modal-overlay hidden" onclick="if(event.target===this)toggleHelp(false)">
+  <div class="modal-box help-box">
+    <div class="modal-head"><h2>Управление плеером</h2><button class="icon-btn small" onclick="toggleHelp(false)" title="Закрыть">✕</button></div>
+    <div class="help-touch">
+      <h4>Касания</h4>
+      <div class="help-row"><span>Показать кнопки, ещё раз - пауза</span><span><kbd>касание</kbd></span></div>
+      <div class="help-row"><span>Назад и вперёд на 10 с</span><span><kbd>двойное по краю</kbd></span></div>
+    </div>
+    <div>
+      <h4>Просмотр</h4>
+      <div class="help-row"><span>Пауза и пуск</span><span><kbd>Пробел</kbd><kbd>K</kbd></span></div>
+      <div class="help-row"><span>Полный экран</span><span><kbd>F</kbd></span></div>
+      <div class="help-row"><span>Звук</span><span><kbd>M</kbd></span></div>
+    </div>
+    <div>
+      <h4>Перемотка</h4>
+      <div class="help-row"><span>На 5 секунд</span><span><kbd>←</kbd><kbd>→</kbd></span></div>
+      <div class="help-row"><span>На 10 секунд</span><span><kbd>J</kbd><kbd>L</kbd></span></div>
+      <div class="help-row"><span>Пропустить опенинг, без отметки +85 с</span><span><kbd>S</kbd></span></div>
+    </div>
+    <div>
+      <h4>Серии</h4>
+      <div class="help-row"><span>Предыдущая и следующая</span><span><kbd>P</kbd><kbd>N</kbd></span></div>
+      <div class="help-row"><span>Это окно</span><span><kbd>?</kbd></span></div>
+    </div>
+  </div>
+</div>
+
 <!-- Settings Modal -->
 <div id="settingsModal" class="modal-overlay hidden" onclick="if(event.target===this)closeSettings()">
   <div class="modal-box">
     <div class="modal-head">
       <h2>Настройки</h2>
-      <button class="icon-btn small" onclick="closeSettings()">✕</button>
+      <button class="icon-btn small" onclick="closeSettings()" title="Закрыть">✕</button>
     </div>
-    <label class="field">Ник на Shikimori
-      <input id="setShikiNick" placeholder="Ник на Shikimori">
-    </label>
-    <label class="toggle"><input type="checkbox" id="setUseShikiFriends"> Подтягивать друзей с Shikimori</label>
-    <div class="field">
-      <span>Друзья (вручную и с Shikimori)</span>
+    <div class="set-note">Всё сохраняется сразу. Просмотр и подключение - для этого устройства, Shikimori и друзья - общие.</div>
+
+    <div class="set-h">Просмотр</div>
+    <label class="set-row"><span>Пропускать опенинги и эндинги</span><input type="checkbox" id="setAutoSkip" onchange="saveLocalSettings()"></label>
+    <label class="set-row"><span>Включать следующую серию</span><input type="checkbox" id="setAutoNext" onchange="saveLocalSettings()"></label>
+    <label class="set-row"><span>Предзагрузка следующей серии<small>Начало загрузится заранее, переход без ожидания. Около 10 МБ на серию</small></span><input type="checkbox" id="setPreload" onchange="saveLocalSettings()"></label>
+    <label class="set-row"><span>Снижать качество, если интернет не успевает</span><input type="checkbox" id="setAutoQuality" onchange="saveLocalSettings()"></label>
+    <label class="set-row"><span>Качество</span>
+      <select id="setQuality" onchange="saveLocalSettings()"><option value="">Лучшее</option><option>1080p</option><option>720p</option><option>480p</option><option>360p</option></select></label>
+    <label class="set-row"><span>Сначала искать<small>Порядок источников</small></span>
+      <select id="setLang" onchange="saveSourceLang()"><option value="ru">Русскую озвучку</option><option value="en">Английскую</option></select></label>
+    <div class="set-row"><span>Озвучка для новых аниме<small id="setVoiceNow"></small></span><button type="button" class="small" id="setVoiceReset" onclick="resetDefaultVoice()">Сбросить</button></div>
+
+    <div class="set-h">Подключение</div>
+    <label class="set-row"><span>Откуда брать видео<small>Авто сначала пробует напрямую, потом через сервер. Менять, если серии не грузятся</small></span>
+      <select id="setRoute" onchange="saveLocalSettings()"><option value="auto">Авто</option></select></label>
+
+    <div class="set-h">Shikimori и друзья</div>
+    <div class="field"><span>Мой ник</span>
+      <div style="display:flex;gap:6px"><input id="setShikiNick" placeholder="Ник на Shikimori" style="flex:1" onkeydown="if(event.key==='Enter'){event.preventDefault();saveNickFromSettings();}">
+        <button type="button" class="small" onclick="saveNickFromSettings()">Сохранить</button></div></div>
+    <label class="set-row"><span>Брать друзей с Shikimori</span><input type="checkbox" id="setUseShikiFriends" onchange="toggleUseShikiFriends(this.checked).then(renderSettingsFriendsChips)"></label>
+    <div class="field"><span>Друзья</span>
       <div id="setFriendsChips" class="settings-friends-list"></div>
       <div style="display:flex;gap:6px;margin-top:4px">
-        <input id="setAddFriendInput" placeholder="Ник друга на Shikimori" style="flex:1;padding:7px 10px;font-size:13px" onkeydown="if(event.key==='Enter'){event.preventDefault();addFriendFromSettings();}">
-        <button type="button" class="small" onclick="addFriendFromSettings()">+ Добавить</button>
+        <input id="setAddFriendInput" placeholder="Ник друга на Shikimori" style="flex:1" onkeydown="if(event.key==='Enter'){event.preventDefault();addFriendFromSettings();}">
+        <button type="button" class="small" onclick="addFriendFromSettings()">Добавить</button>
       </div>
     </div>
-    <div class="modal-divider"></div>
-    <label class="field">Подключение по умолчанию
-      <select id="setRoute">
-        <option value="auto">Авто</option>
-      </select>
-    </label>
-    <label class="toggle"><input type="checkbox" id="setAutoSkip"> Автопропуск опенингов и эндингов</label>
-    <label class="toggle"><input type="checkbox" id="setAutoNext"> Автопереход на следующую серию</label>
-    <div style="display:flex;gap:8px;margin-top:6px">
-      <button class="primary" style="flex:1" onclick="saveSettingsModal()">Сохранить</button>
-      <button onclick="closeSettings()">Отмена</button>
+
+    <div class="set-h">Данные</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="small" onclick="downloadData()">Скачать историю и списки</button>
+      <button type="button" class="small" onclick="logout()">Выйти</button>
     </div>
+  </div>
+</div>
+
+<!-- Жанры -->
+<div id="genreModal" class="modal-overlay hidden" onclick="if(event.target===this)closeGenres()">
+  <div class="modal-box genre-box">
+    <div class="modal-head"><h2>Жанры</h2><button class="icon-btn small" onclick="closeGenres()" title="Закрыть">✕</button></div>
+    <div id="genreBody"></div>
+    <div style="display:flex;gap:8px"><button class="primary" style="flex:1" id="genreDone" onclick="closeGenres()">Готово</button>
+      <button onclick="clearGenres()">Сбросить</button></div>
   </div>
 </div>
 
@@ -811,6 +956,7 @@ section{animation:fadeIn .22s ease}
   </div>
   <nav class="nav">
     <button data-tab="home" class="active" onclick="showTab('home')">Главная</button>
+    <button data-tab="catalog" onclick="showTab('catalog')">Каталог</button>
     <button data-tab="social" onclick="showTab('social')">Вместе</button>
     <button data-tab="shiki" onclick="showTab('shiki')">Мой список</button>
     <button data-tab="favorites" onclick="showTab('favorites')">Любимое</button>
@@ -858,6 +1004,7 @@ section{animation:fadeIn .22s ease}
         <button onclick="setRowStatusFilter('anons',this)">Анонс</button>
       </div>
       <div class="toolbar-group">
+        <button class="genre-btn" data-genre="row" onclick="openGenres('row')">Жанры ▾</button>
         <select id="rowSortSelect" onchange="renderRowView()">
           <option value="default">По умолчанию</option>
           <option value="score">По рейтингу</option>
@@ -870,10 +1017,26 @@ section{animation:fadeIn .22s ease}
     <div id="rowViewGrid" class="grid dense"></div>
   </section>
 
+  <!-- CATALOG -->
+  <section id="view-catalog" class="hidden">
+    <div class="page-head"><h2>Каталог</h2></div>
+    <div class="toolbar">
+      <div class="toolbar-group">
+        <button class="genre-btn" data-genre="catalog" onclick="openGenres('catalog')">Жанры ▾</button>
+        <select id="catStatus" onchange="loadCatalog(true)"><option value="">Любой статус</option><option value="ongoing">Выходит</option><option value="released">Вышло</option><option value="anons">Анонс</option></select>
+        <select id="catKind" onchange="loadCatalog(true)"><option value="">Любой тип</option><option value="tv">Сериалы</option><option value="movie">Фильмы</option><option value="ova">OVA</option><option value="ona">ONA</option><option value="special">Спешлы</option></select>
+        <select id="catOrder" onchange="loadCatalog(true)"><option value="popularity">По популярности</option><option value="ranked">По рейтингу</option><option value="aired_on">По дате выхода</option><option value="name">По названию</option></select>
+      </div>
+    </div>
+    <div id="catGrid" class="grid dense"></div>
+    <div class="more-wrap"><button id="catMore" class="hidden" onclick="loadCatalog(false)">Показать ещё</button></div>
+  </section>
+
   <!-- SOCIAL (ВМЕСТЕ) -->
   <section id="view-social" class="hidden">
     <div class="page-head">
       <h2>Вместе с друзьями</h2>
+      <span id="socialAt" class="fresh-at"></span>
       <button class="small" onclick="loadSocial(true)">↻ Обновить</button>
     </div>
 
@@ -887,7 +1050,8 @@ section{animation:fadeIn .22s ease}
       <button onclick="setSocialFilter('only_friend',this)">Только у друга</button>
       <button onclick="setSocialFilter('both_completed',this)">Все просмотренные вместе</button>
     </div>
-    <div class="legend-bar">
+    <div class="toolbar" id="socialTools"><button class="genre-btn" data-genre="social" onclick="openGenres('social')">Жанры ▾</button></div>
+    <div class="legend-bar" id="socialLegend">
       <span class="legend-item"><span class="legend-dot" style="background:var(--green)"></span>Просмотрено</span>
       <span class="legend-item"><span class="legend-dot" style="background:var(--blue)"></span>Смотрю</span>
       <span class="legend-item"><span class="legend-dot" style="background:var(--amber)"></span>Запланировано</span>
@@ -907,6 +1071,7 @@ section{animation:fadeIn .22s ease}
     <div class="toolbar">
       <input id="shikiSearchInput" type="search" placeholder="Поиск по списку..." style="min-width:200px;flex:1;max-width:340px" oninput="renderShikiGrid()">
       <div class="toolbar-group">
+        <button class="genre-btn" data-genre="shiki" onclick="openGenres('shiki')">Жанры ▾</button>
         <select id="shikiSortSelect" onchange="renderShikiGrid()">
           <option value="default">По умолчанию</option>
           <option value="score">По рейтингу</option>
@@ -941,16 +1106,10 @@ section{animation:fadeIn .22s ease}
     <div class="detail-hero" id="detailHead"></div>
 
     <div class="player-panel">
+      <div id="sourceStatusStrip" class="source-status-strip"></div>
       <div class="controls-row">
-        <div class="ctrl-group">
-          <span>Источник</span>
-          <select id="selSource" onchange="onSourceChange()">
-            <option value="auto">Авто (лучший)</option>
-          </select>
-        </div>
-
-        <div class="ctrl-group">
-          <span>Озвучка / Субтитры</span>
+        <div class="ctrl-group ctrl-voice">
+          <span>Озвучка и субтитры</span>
           <div class="voice-dd" id="voiceDd">
             <button type="button" class="voice-dd-btn" id="voiceDdBtn" onclick="toggleVoiceMenu(event)">
               <span id="voiceDdLabel">Загрузка...</span>
@@ -964,41 +1123,38 @@ section{animation:fadeIn .22s ease}
             </div>
           </div>
         </div>
-
         <div class="ctrl-group">
           <span>Качество</span>
           <select id="selQuality" onchange="onQualityChange()"></select>
         </div>
-
+        <button type="button" class="more-btn" onclick="document.getElementById('moreRow').classList.toggle('hidden')">Ещё ▾</button>
+        <div class="status-pills"><span id="routeBadge" class="route-pill">Ожидание</span></div>
+      </div>
+      <div id="moreRow" class="controls-row hidden">
         <div class="ctrl-group">
           <span>Плеер</span>
           <select id="selPlayer" onchange="onPlayerModeChange()">
             <option value="hls">Встроенный</option>
-            <option value="iframe" id="optIframe" disabled>Iframe</option>
+            <option value="iframe" id="optIframe" disabled>Плеер источника</option>
             <option value="external">VLC / mpv</option>
           </select>
         </div>
-
         <div class="ctrl-group">
-          <span>Выход</span>
+          <span>Подключение</span>
           <select id="selRoute" onchange="onRouteChange()">
             <option value="auto">Авто</option>
           </select>
         </div>
-
-        <div class="status-pills">
-          <span id="playingSourceBadge" class="route-pill info hidden"></span>
-          <span id="routeBadge" class="route-pill">Ожидание</span>
-        </div>
+        <span class="route-hint">Авто сначала берёт видео напрямую, не вышло - через сервер. Менять, только если серия не грузится.</span>
       </div>
-
-      <div id="sourceStatusStrip" class="source-status-strip"></div>
 
       <div class="video-wrap" id="videoWrap">
         <video id="videoEl" playsinline crossorigin="anonymous"></video>
         <iframe id="iframeEl" class="hidden" allowfullscreen allow="autoplay; fullscreen"></iframe>
         <div id="cpSpinner" class="cp-spinner hidden"><div class="cp-ring"></div><div id="cpSpinnerText" class="cp-spinner-text"></div></div>
         <div id="roomBar" class="room-bar hidden"></div>
+        <button id="cpBigPlay" class="cp-big hidden" type="button" aria-label="Смотреть">▶</button>
+        <div id="cpError" class="cp-error hidden"><div id="cpErrorText"></div><button type="button" class="primary" onclick="retryPlayback()">Повторить</button></div>
         <button id="cpUnmute" class="cp-unmute hidden" type="button">🔇 Без звука - нажми, чтобы включить</button>
         <button id="skipBtn" class="skip-btn hidden" onclick="triggerActiveSkip()">Пропустить опенинг</button>
         <div id="cpOverlay" class="cp-overlay">
@@ -1076,11 +1232,11 @@ section{animation:fadeIn .22s ease}
           <button class="small" onclick="openExternalPlayer()">VLC / mpv</button>
         </div>
         <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center">
-          <label class="toggle"><input type="checkbox" id="chkAutoSkip" onchange="savePrefs()"> Автопропуск OP/ED</label>
+          <label class="toggle"><input type="checkbox" id="chkAutoSkip" onchange="savePrefs()"> Автопропуск опенинга</label>
           <label class="toggle"><input type="checkbox" id="chkAutoNext" onchange="savePrefs()"> Автопереход</label>
+          <button type="button" class="i-btn" onclick="toggleHelp(true)" title="Управление и клавиши" aria-label="Управление и клавиши">i</button>
         </div>
       </div>
-      <div class="kbd-hint">Клавиши: Пробел/K — пауза, ←/→ ±5с, J/L ±10с, S — пропуск OP/ED (+85с), F — экран, M — звук, N/P — след./пред. серия</div>
     </div>
 
     <div id="franchiseWrap"></div>
@@ -1096,6 +1252,7 @@ section{animation:fadeIn .22s ease}
 <!-- Mobile Bottom Navigation -->
 <nav class="bottom-nav">
   <button data-tab="home" class="active" onclick="showTab('home')"><span class="bn-ico">🏠</span>Главная</button>
+  <button data-tab="catalog" onclick="showTab('catalog')"><span class="bn-ico">🗂</span>Каталог</button>
   <button data-tab="social" onclick="showTab('social')"><span class="bn-ico">👥</span>Вместе</button>
   <button data-tab="shiki" onclick="showTab('shiki')"><span class="bn-ico">📋</span>Список</button>
   <button data-tab="favorites" onclick="showTab('favorites')"><span class="bn-ico">♥</span>Любимое</button>
@@ -1109,7 +1266,7 @@ section{animation:fadeIn .22s ease}
 const CFG = window.ANIMAX || { base: '/anime', defaultNick: '', exits: [] };
 const API = CFG.base + '/api';
 const DEFAULT_NICK = CFG.defaultNick || '';
-const ROUTE_LABELS = { direct:'Браузер', ...Object.fromEntries(CFG.exits.map(e => [e.id, e.label])) };
+const ROUTE_LABELS = { direct:'Напрямую', ...Object.fromEntries(CFG.exits.map(e => [e.id, e.label])) };
 const ROUTE_CHAIN = ['direct', ...CFG.exits.map(e => e.id)];
 // Выходы в выпадающих списках - из конфига сервера
 ['selRoute', 'setRoute'].forEach(selId => {
@@ -1175,6 +1332,8 @@ const state = {
   progressTimer: null,
   pendingSeek: 0,
   playToken: 0,
+  loadToken: 0,
+  iframeOnly: new Set(),  // источники, у которых есть только встроенный плеер
   autoCandidates: [],
   autoCandidateIdx: 0,
   reportedSrc: null,
@@ -1249,7 +1408,7 @@ function getReleaseBadge(item){
 function formatScore(score){
   const n = Number(score);
   if(!score || Number.isNaN(n) || n <= 0) return '';
-  return String(score);
+  return n.toFixed(2).replace(/\.?0+$/, '');  // 6.7300000001 -> 6.73, 8.00 -> 8
 }
 
 function sortItemsList(items, mode){
@@ -1301,6 +1460,7 @@ function applySettingsResponse(newSettings){
 
 async function updateServerSettings(payload, reloadShiki=false){
   const res = await apiFetch('/data/settings', { method:'POST', body: JSON.stringify(payload) });
+  if('shikimori_nick' in payload){ state.home = null; state.shikiList = null; state.social = null; state.socialSelected = new Set(); }
   applySettingsResponse(res.settings || payload);
   await Promise.all([
     loadSocial(true),
@@ -1349,26 +1509,74 @@ function renderSettingsFriendsChips(){
 }
 
 async function openSettings(){
-  const s = getSocialSettings();
-  document.getElementById('setShikiNick').value = s.shikimori_nick;
-  document.getElementById('setUseShikiFriends').checked = s.use_shiki_friends;
+  const on = (id, key) => { document.getElementById(id).checked = localStorage.getItem(key) !== '0'; };
+  document.getElementById('setRoute').innerHTML = document.getElementById('selRoute').innerHTML;
   document.getElementById('setRoute').value = state.routePref;
   document.getElementById('setAutoSkip').checked = document.getElementById('chkAutoSkip').checked;
   document.getElementById('setAutoNext').checked = document.getElementById('chkAutoNext').checked;
+  on('setPreload', 'anime_preload');
+  on('setAutoQuality', 'anime_auto_quality');
+  document.getElementById('setQuality').value = localStorage.getItem('anime_def_quality') || '';
+  document.getElementById('setLang').value = state.data.settings?.source_lang || 'ru';
   document.getElementById('setAddFriendInput').value = '';
-  renderSettingsFriendsChips();
+  renderVoiceSetting();
+  fillShikiSettings();
   document.getElementById('settingsModal').classList.remove('hidden');
-  if(!state.social){
-    try{
-      state.social = await apiFetch('/social');
-      applySettingsResponse(state.social.settings);
-      document.getElementById('setShikiNick').value = getSocialSettings().shikimori_nick;
-      document.getElementById('setUseShikiFriends').checked = getSocialSettings().use_shiki_friends;
-      renderSettingsFriendsChips();
-    }catch{}
-  }
+  if(!state.social && !state.me?.guest){ await loadSocial(false); fillShikiSettings(); }
+}
+function fillShikiSettings(){
+  const s = getSocialSettings();
+  document.getElementById('setShikiNick').value = s.shikimori_nick;
+  document.getElementById('setUseShikiFriends').checked = s.use_shiki_friends;
+  renderSettingsFriendsChips();
 }
 function closeSettings(){ document.getElementById('settingsModal').classList.add('hidden'); }
+// Настройки устройства: действуют сразу
+function saveLocalSettings(){
+  const val = id => document.getElementById(id);
+  val('selRoute').value = state.routePref = val('setRoute').value;
+  val('chkAutoSkip').checked = val('setAutoSkip').checked;
+  val('chkAutoNext').checked = val('setAutoNext').checked;
+  localStorage.setItem('anime_preload', val('setPreload').checked ? '1' : '0');
+  localStorage.setItem('anime_auto_quality', val('setAutoQuality').checked ? '1' : '0');
+  localStorage.setItem('anime_def_quality', val('setQuality').value);
+  savePrefs();
+}
+function renderVoiceSetting(){
+  const key = localStorage.getItem('anime_def_voice2') || '';
+  document.getElementById('setVoiceNow').textContent = key ? `Последняя выбранная: ${key.split(':').pop()}` : 'Подбирается сама';
+  document.getElementById('setVoiceReset').classList.toggle('hidden', !key);
+}
+function resetDefaultVoice(){ localStorage.removeItem('anime_def_voice2'); renderVoiceSetting(); }
+async function saveSourceLang(){
+  try{
+    const res = await apiFetch('/data/settings', { method: 'POST', body: JSON.stringify({ source_lang: document.getElementById('setLang').value }) });
+    applySettingsResponse(res.settings);
+    toast('Сохранено, подействует со следующего аниме');
+  }catch(err){ toast(err.message); }
+}
+async function saveNickFromSettings(){
+  const nick = document.getElementById('setShikiNick').value.trim();
+  if(!nick) return;
+  try{
+    await updateServerSettings({ shikimori_nick: nick }, true);
+    fillShikiSettings();
+    toast('Ник сохранён');
+  }catch(err){ toast(err.message); }
+}
+async function downloadData(){
+  try{
+    const url = URL.createObjectURL(new Blob([JSON.stringify(await apiFetch('/data'), null, 2)], { type: 'application/json' }));
+    Object.assign(document.createElement('a'), { href: url, download: 'animax.json' }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }catch(err){ toast(err.message); }
+}
+async function logout(){
+  if(!confirm('Выйти на этом устройстве?')) return;
+  await apiFetch('/logout', { method: 'POST', body: '{}' }).catch(() => {});
+  Object.keys(localStorage).filter(k => k.startsWith('anime_cache_')).forEach(k => localStorage.removeItem(k));
+  location.reload();
+}
 
 async function addFriendFromSettings(){
   const inp = document.getElementById('setAddFriendInput');
@@ -1378,32 +1586,6 @@ async function addFriendFromSettings(){
     await addFriendByNick(nick);
     inp.value = '';
     renderSettingsFriendsChips();
-  }catch(err){
-    toast(err.message);
-  }
-}
-
-async function saveSettingsModal(){
-  const old = getSocialSettings();
-  const nick = document.getElementById('setShikiNick').value.trim() || DEFAULT_NICK;
-  const useShiki = document.getElementById('setUseShikiFriends').checked;
-  state.routePref = document.getElementById('setRoute').value;
-  document.getElementById('selRoute').value = state.routePref;
-  document.getElementById('chkAutoSkip').checked = document.getElementById('setAutoSkip').checked;
-  document.getElementById('chkAutoNext').checked = document.getElementById('setAutoNext').checked;
-  savePrefs();
-  try{
-    const payload = { shikimori_nick: nick, use_shiki_friends: useShiki };
-    const nickChanged = nick !== old.shikimori_nick;
-    const shikiFlagChanged = useShiki !== old.use_shiki_friends;
-    if(nickChanged || shikiFlagChanged){
-      await updateServerSettings(payload, nickChanged);
-    } else {
-      const res = await apiFetch('/data/settings', {method:'POST', body:JSON.stringify(payload)});
-      applySettingsResponse(res.settings || payload);
-    }
-    closeSettings();
-    toast('Настройки сохранены');
   }catch(err){
     toast(err.message);
   }
@@ -1439,7 +1621,7 @@ function saveSourcePref(animeId){
 function showTab(tab, fromHash=false){
   if(tab !== 'detail' && tab !== 'row') state.prevTab = tab;
   state.tab = tab;
-  ['home','row','social','shiki','favorites','playlists','detail'].forEach(t=>{
+  ['home','row','catalog','social','shiki','favorites','playlists','detail'].forEach(t=>{
     document.getElementById('view-' + t).classList.toggle('hidden', t !== tab);
   });
   const navTab = tab === 'row' ? 'home' : tab;
@@ -1455,12 +1637,10 @@ function showTab(tab, fromHash=false){
     }
   }
   if(tab === 'home' && !state.home) loadHome();
-  else if(tab === 'home' && !state.me?.guest){
-    // Что начал смотреть после загрузки главной, сразу видно в "Продолжить"
-    state.home.continue = Object.values(state.data.history).sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 20);
-    renderHome();
-  }
-  if(tab === 'social' && !state.social) loadSocial(false);
+  // Что начал смотреть, сразу видно в "Продолжить"; без изменений ряды остаются на своём месте
+  else if(tab === 'home' && state.homeSig !== JSON.stringify(continueItems())) renderHome();
+  if(tab === 'catalog' && !state.catLoaded) loadCatalog(true);
+  if(tab === 'social') loadSocial(false);
   if(tab === 'shiki' && !state.shikiList) loadShikiList(false);
   if(tab === 'favorites') renderFavorites();
   if(tab === 'playlists') renderPlaylists();
@@ -1481,6 +1661,7 @@ function openRowView(rowId, fromHash=false){
     showTab('home', fromHash);
     return;
   }
+  if(state.activeRowId !== rowId) state.genreSel.row.clear();
   state.activeRowId = rowId;
   state.rowStatusFilter = 'all';
   state.prevTab = 'row';
@@ -1518,7 +1699,7 @@ function renderRowView(){
   if(state.rowStatusFilter !== 'all'){
     items = items.filter(it => getReleaseStatus(it) === state.rowStatusFilter);
   }
-  items = sortItemsList(items, sortMode);
+  items = sortItemsList(byGenre('row', items), sortMode);
   document.getElementById('rowViewCount').textContent = items.length;
   const grid = document.getElementById('rowViewGrid');
   grid.innerHTML = '';
@@ -1542,6 +1723,7 @@ function handleHashChange(){
     if(!(state.tab === 'detail' && state.anime && String(state.anime.id) === id)) openAnime(id, ep || null, true);
     return;
   }
+  if(h === '#catalog'){ showTab('catalog', true); return; }
   if(h === '#social'){ showTab('social', true); return; }
   if(h === '#shiki'){ showTab('shiki', true); return; }
   if(h === '#favorites'){ showTab('favorites', true); return; }
@@ -1574,7 +1756,7 @@ function makeCard(item, opts={}){
   const subParts = [];
   if(item.year) subParts.push(item.year);
   if(opts.subText) subParts.push(opts.subText);
-  else if(item.episodes_watched !== undefined) subParts.push(`${item.episodes_watched}/${item.episodes_total || item.episodes || '?'} сер.`);
+  else if(opts.subText === undefined && item.episodes_watched !== undefined) subParts.push(`${item.episodes_watched}/${item.episodes_total || item.episodes || '?'} сер.`);
 
   let pct = 0;
   if(opts.progressPct !== undefined) pct = Math.max(0, Math.min(100, opts.progressPct));
@@ -1588,7 +1770,7 @@ function makeCard(item, opts={}){
 
   div.innerHTML = `
     <div class="poster">
-      ${item.poster ? `<img loading="lazy" src="${esc(item.poster)}" alt="">` : ''}
+      ${item.poster ? `<img loading="lazy" decoding="async" src="${esc(item.poster)}" alt="">` : ''}
       ${relBadge ? `<span class="badge ${relBadge.cls}">${esc(relBadge.text)}</span>` : (opts.topLeft ? `<span class="badge">${esc(opts.topLeft)}</span>` : '')}
       ${scoreTxt ? `<span class="badge right">★ ${esc(scoreTxt)}</span>` : ''}
       ${opts.bottomBadge ? `<span class="badge bottom ${opts.bottomCls||''}">${esc(opts.bottomBadge)}</span>` : ''}
@@ -1599,6 +1781,12 @@ function makeCard(item, opts={}){
       ${subParts.length ? `<div class="sub">${esc(subParts.join(' • '))}</div>` : ''}
       ${socialLinesHtml}
     </div>`;
+  if(opts.onRemove){
+    const rm = document.createElement('button');
+    rm.type = 'button'; rm.className = 'card-rm'; rm.title = 'Убрать из "Продолжить"'; rm.textContent = '✕';
+    rm.onclick = e => { e.preventDefault(); e.stopPropagation(); opts.onRemove(); };
+    div.querySelector('.poster').appendChild(rm);
+  }
   return div;
 }
 
@@ -1612,21 +1800,32 @@ function renderHomeSkeleton(){
     </div>`).join('');
 }
 
-async function loadHome(){
-  renderHomeSkeleton();
-  try{
-    state.home = await apiFetch('/home');
-    renderHome();
-    if(location.hash.startsWith('#row/')) handleHashChange();
-  }catch(err){
-    document.getElementById('heroWrap').innerHTML = '';
-    document.getElementById('homeRows').innerHTML = emptyStateHtml('⚠', 'Не удалось загрузить главную', err.message);
-  }
+function loadHome(){
+  if(state.homeBusy) return state.homeBusy;
+  return state.homeBusy = (async () => {
+    if(!state.home){ state.home = cacheGet('home'); if(state.home) renderHome(); else renderHomeSkeleton(); }
+    const before = state.home ? JSON.stringify([state.home.latest, state.home.ongoing, state.home.watching, state.home.awaited]) : '';
+    try{
+      state.home = await apiFetch('/home');
+      cachePut('home', state.home);
+      // Та же лента - не перерисовываем: ряды не прыгают на начало
+      if(JSON.stringify([state.home.latest, state.home.ongoing, state.home.watching, state.home.awaited]) !== before) renderHome();
+      if(!state.homeOpened && location.hash.startsWith('#row/')) handleHashChange();
+      state.homeOpened = true;
+      refreshLater('home', state.home, loadHome);
+    }catch(err){
+      if(state.home) return;
+      if(continueItems().length){ renderHome(); return; }
+      document.getElementById('heroWrap').innerHTML = '';
+      document.getElementById('homeRows').innerHTML = emptyStateHtml('⚠', 'Не удалось загрузить главную', err.message);
+    }finally{ state.homeBusy = null; }
+  })();
 }
 
 function renderHome(){
   const h = state.home || {};
-  const cont = h.continue || [];
+  const cont = state.me?.guest ? [] : continueItems();
+  state.homeSig = JSON.stringify(continueItems());
   const watching = h.watching || [];
   const awaited = h.awaited || [];
   const ongoing = h.ongoing || [];
@@ -1637,7 +1836,7 @@ function renderHome(){
   if(heroItem){
     const isCont = cont[0] && heroItem.id === cont[0].id;
     const isFav = (state.data.favorites || []).some(f => String(f.id) === String(heroItem.id));
-    const title = heroItem.russian || heroItem.name || 'Аниме';
+    const title = heroItem.russian || heroItem.title || heroItem.name || 'Аниме';
     const scoreTxt = formatScore(heroItem.score);
     const meta = [];
     if(scoreTxt) meta.push(`<span class="score">★ ${esc(scoreTxt)}</span>`);
@@ -1666,7 +1865,8 @@ function renderHome(){
   }
 
   const rowsWrap = document.getElementById('homeRows');
-  rowsWrap.innerHTML = '';
+  rowsWrap.innerHTML = `<div class="home-genres">${['Комедия','Романтика','Экшен','Фэнтези','Драма','Повседневность','Приключения','Фантастика','Ужасы','Спорт']
+    .map(g => `<button type="button" onclick="openCatalogGenre(${jsa(g)})">${g}</button>`).join('')}<button type="button" onclick="showTab('catalog');openGenres('catalog')">Все жанры</button></div>`;
   state.homeRowDefs = {};
 
   const rows = [
@@ -1675,7 +1875,7 @@ function renderHome(){
       render: it => {
         const pct = (it.duration > 0 && it.time > 0) ? Math.round((it.time / it.duration) * 100) : 0;
         const t = it.time ? ` • ${fmtTime(it.time)}` : '';
-        return makeCard(it, { bottomBadge: `Серия ${it.ep}${t}`, progressPct: pct, startEp: it.ep });
+        return makeCard(it, { bottomBadge: `Серия ${it.ep}${t}`, progressPct: pct, startEp: it.ep, onRemove: () => removeFromContinue(it.id) });
       }
     },
     {
@@ -1743,13 +1943,13 @@ function scrollRow(id, dir){
 
 async function toggleFavoriteByItem(id){
   const h = state.home || {};
-  const all = [...(h.continue||[]), ...(h.latest||[]), ...(h.ongoing||[]), ...(h.watching||[]), ...(h.awaited||[])];
+  const all = [...continueItems(), ...(h.latest||[]), ...(h.ongoing||[]), ...(h.watching||[]), ...(h.awaited||[])];
   const a = all.find(x => String(x.id) === String(id));
   if(!a) return;
   const exists = (state.data.favorites || []).some(f => String(f.id) === String(a.id));
   const res = await apiFetch('/data/favorite', {
     method:'POST',
-    body: JSON.stringify({ add: !exists, id: a.id, item: {id:a.id, russian:a.russian, name:a.name, poster:a.poster, year:a.year, score:a.score, status:a.status, episodes:a.episodes, episodes_aired:a.episodes_aired} })
+    body: JSON.stringify({ add: !exists, id: a.id, item: {id:a.id, russian:a.russian || a.title, name:a.name, poster:a.poster, year:a.year, score:a.score, status:a.status, episodes:a.episodes, episodes_aired:a.episodes_aired} })
   });
   state.data.favorites = res.favorites;
   const btn = document.getElementById('heroFavBtn');
@@ -1829,7 +2029,132 @@ function initSearchSuggest(){
   input.form?.addEventListener('submit', close);
 }
 
-function clearSearch(){ document.getElementById('searchSection').classList.add('hidden'); }
+function clearSearch(){ document.getElementById('searchSection').classList.add('hidden'); document.getElementById('searchInput').value = ''; }
+
+// --- Кэш в браузере: прошлый ответ рисуется сразу, свежий приходит следом ---
+const cacheKey = key => `anime_cache_${key}:${getSocialSettings().shikimori_nick}`;
+function cacheGet(key){
+  if(state.me?.guest) return null;
+  try{ return JSON.parse(localStorage.getItem(cacheKey(key)) || 'null'); }catch{ return null; }
+}
+function cachePut(key, value){
+  if(state.me?.guest) return;
+  const own = ':' + getSocialSettings().shikimori_nick;
+  Object.keys(localStorage).filter(k => k.startsWith('anime_cache_') && !k.endsWith(own)).forEach(k => localStorage.removeItem(k));
+  try{ localStorage.setItem(cacheKey(key), JSON.stringify(value)); }catch{ localStorage.removeItem(cacheKey(key)); }
+}
+// Сервер дописывает жанры и обновляет ленту в фоне: переспрашиваем, пока ответ не станет полным
+const refreshTimers = {};
+function refreshLater(key, data, load){
+  clearTimeout(refreshTimers[key]);
+  const old = data.at && Date.now() / 1000 - data.at > 600;
+  state.refreshN = state.refreshN || {};
+  if(!data.genres_pending && !old) state.refreshN[key] = 0;
+  if((data.genres_pending || old) && (state.refreshN[key] = (state.refreshN[key] || 0) + 1) <= 12) refreshTimers[key] = setTimeout(load, 5000);
+}
+
+// --- Жанры: общий фильтр для лент, списка, "Вместе" и каталога ---
+state.genreSel = { row: new Set(), shiki: new Set(), social: new Set(), catalog: new Set() };
+state.genreBase = {};
+const GENRE_RENDER = { row: () => renderRowView(), shiki: () => renderShikiGrid(), social: () => renderSocial(), catalog: () => loadCatalog(true) };
+// Запоминает список до фильтра (для счётчиков в окне) и оставляет тайтлы, где есть все выбранные жанры
+function byGenre(key, items){
+  state.genreBase[key] = items;
+  const sel = [...state.genreSel[key]];
+  document.querySelectorAll(`.genre-btn[data-genre="${key}"]`).forEach(b => {
+    b.textContent = sel.length ? (sel.length < 3 ? sel.join(', ') : `Жанры: ${sel.length}`) + ' ▾' : 'Жанры ▾';
+    b.classList.toggle('on', sel.length > 0);
+  });
+  return sel.length ? items.filter(it => sel.every(g => (it.genres || []).includes(g))) : items;
+}
+async function openGenres(key){
+  state.genreKey = key;
+  document.getElementById('genreModal').classList.remove('hidden');
+  renderGenreModal();
+}
+function closeGenres(){ document.getElementById('genreModal').classList.add('hidden'); }
+function clearGenres(){ state.genreSel[state.genreKey].clear(); GENRE_RENDER[state.genreKey](); renderGenreModal(); }
+function toggleGenre(name){
+  const sel = state.genreSel[state.genreKey];
+  sel.has(name) ? sel.delete(name) : sel.add(name);
+  GENRE_RENDER[state.genreKey]();
+  renderGenreModal();
+}
+async function genreCatalog(){
+  if(!state.genreAll) state.genreAll = (await apiFetch('/genres')).items || [];
+  return state.genreAll;
+}
+async function renderGenreModal(){
+  const key = state.genreKey, sel = state.genreSel[key], body = document.getElementById('genreBody');
+  const btn = (name, cnt) => `<button type="button" class="${sel.has(name) ? 'on' : ''}" onclick="toggleGenre(${jsa(name)})">${esc(name)}${cnt !== undefined ? ` <small>${cnt}</small>` : ''}</button>`;
+  if(key === 'catalog'){
+    try{
+      const all = await genreCatalog();
+      const group = (title, kinds) => `<div class="genre-group">${title}</div><div class="genre-list">${all.filter(g => kinds.includes(g.kind)).map(g => btn(g.russian)).join('')}</div>`;
+      body.innerHTML = group('Жанры', ['genre']) + '<div style="height:12px"></div>' + group('Аудитория', ['demographic']) + '<div style="height:12px"></div>' + group('Темы', ['theme']);
+    }catch(err){ body.innerHTML = `<div class="set-note">Список жанров не загрузился: ${esc(err.message)}</div>`; }
+    document.getElementById('genreDone').textContent = 'Готово';
+    return;
+  }
+  // Счётчик - сколько тайтлов останется, если добавить жанр к выбранным
+  const base = state.genreBase[key] || [], left = base.filter(it => [...sel].every(g => (it.genres || []).includes(g)));
+  const cnt = new Map();
+  left.forEach(it => (it.genres || []).forEach(g => cnt.set(g, (cnt.get(g) || 0) + 1)));
+  sel.forEach(g => { if(!cnt.has(g)) cnt.set(g, 0); });
+  const names = [...cnt.keys()].sort((a, b) => cnt.get(b) - cnt.get(a) || a.localeCompare(b, 'ru'));
+  body.innerHTML = names.length ? `<div class="genre-list">${names.map(g => btn(g, cnt.get(g))).join('')}</div>`
+    : '<div class="set-note">Жанры ещё загружаются, через несколько секунд появятся.</div>';
+  document.getElementById('genreDone').textContent = `Показать ${left.length}`;
+}
+
+// --- Каталог ---
+async function openCatalogGenre(name){
+  state.genreSel.catalog = new Set([name]);
+  showTab('catalog');
+  loadCatalog(true);
+}
+async function loadCatalog(reset){
+  const grid = document.getElementById('catGrid'), more = document.getElementById('catMore');
+  const token = state.catToken = (state.catToken || 0) + 1;
+  if(reset){ state.catPage = 1; grid.innerHTML = Array(12).fill('<div class="skeleton skel-grid-card"></div>').join(''); }
+  else state.catPage = (state.catPage || 1) + 1;
+  more.classList.add('hidden');
+  byGenre('catalog', []);
+  try{
+    const sel = [...state.genreSel.catalog];
+    const ids = sel.length ? (await genreCatalog()).filter(g => sel.includes(g.russian)).map(g => g.id) : [];
+    const q = new URLSearchParams({ genre: ids.join(','), page: state.catPage });
+    [['status', 'catStatus'], ['kind', 'catKind'], ['order', 'catOrder']].forEach(([k, id]) => q.set(k, document.getElementById(id).value));
+    const res = await apiFetch('/catalog?' + q);
+    if(token !== state.catToken) return;
+    state.catLoaded = true;
+    if(reset) grid.innerHTML = '';
+    if(reset && !res.items.length) grid.innerHTML = emptyStateHtml('📭', 'Ничего не нашлось', 'Убери один из жанров или поменяй статус.');
+    res.items.forEach(it => grid.appendChild(makeCard(it)));
+    more.classList.toggle('hidden', !res.more);
+  }catch(err){
+    if(token !== state.catToken) return;
+    if(reset) grid.innerHTML = emptyStateHtml('⚠', 'Каталог не загрузился', err.message);
+    else { state.catPage--; more.classList.remove('hidden'); toast(err.message); }
+  }
+}
+
+// --- "Продолжить": досмотренный до конца тайтл уходит, после досмотренной серии предлагается следующая ---
+function continueItems(){
+  return Object.values(state.data.history)
+    .map(h => {
+      if(!isEpisodeWatched(h.id, h.ep)) return h;
+      if(h.episodes && Number(h.ep) >= h.episodes) return null;
+      return { ...h, ep: String(Number(h.ep) + 1), time: 0 };
+    }).filter(Boolean).sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 20);
+}
+async function removeFromContinue(id){
+  try{
+    await apiFetch('/data/history/remove', { method: 'POST', body: JSON.stringify({ id }) });
+    delete state.data.history[String(id)];
+    renderHome();
+  }catch(err){ toast(err.message); }
+}
 
 // --- SOCIAL (ВМЕСТЕ) ---
 const STATUS_WORDS = {
@@ -1856,21 +2181,36 @@ function formatSocialStatusLine(rate, item){
 async function loadSocial(force=false){
   const grid = document.getElementById('socialGrid');
   const panel = document.getElementById('socialParticipantsPanel');
-  if(!force && state.social){ renderSocial(); return; }
-  panel.innerHTML = '<span style="color:var(--muted);font-size:13px">Загрузка участников с Shikimori...</span>';
-  grid.innerHTML = Array(8).fill('<div class="skeleton skel-grid-card"></div>').join('');
+  if(!force && state.social && Date.now() - (state.socialAt || 0) < 60000){ renderSocial(); return; }
+  // Прошлый список виден сразу, свежий подменит его, когда придёт
+  if(!state.social){ const old = cacheGet('social'); if(old) setSocial(old); }
+  if(state.social) renderSocial();
+  else {
+    panel.innerHTML = '<span style="color:var(--muted);font-size:13px">Загружаю списки друзей с Shikimori...</span>';
+    grid.innerHTML = Array(8).fill('<div class="skeleton skel-grid-card"></div>').join('');
+  }
+  if(force) document.getElementById('socialAt').textContent = 'обновляю...';
   try{
-    state.social = await apiFetch('/social');
-    applySettingsResponse(state.social.settings);
-    state.socialSelected = new Set((state.social.users || []).map(u => u.nick));
-    renderSocial();
+    setSocial(await apiFetch('/social' + (force ? '?fresh=1' : '')));
+    state.socialAt = Date.now();
+    cachePut('social', state.social);
+    if(state.tab === 'social') renderSocial();
+    refreshLater('social', state.social, () => { state.socialAt = 0; if(state.tab === 'social') loadSocial(false); });
   }catch(err){
+    if(state.social){ document.getElementById('socialAt').textContent = 'обновить не вышло'; return; }
     panel.innerHTML = '';
     renderSocialParticipantsPanel();
     grid.innerHTML = emptyStateHtml('👥', 'Не удалось загрузить список друзей', err.message);
   }
 }
 
+// Выбор участников сохраняется при обновлении, новые друзья включаются сами
+function setSocial(data){
+  const known = new Set((state.social?.users || []).map(u => u.nick));
+  state.social = data;
+  applySettingsResponse(data.settings);
+  (data.users || []).forEach(u => { if(!known.has(u.nick)) state.socialSelected.add(u.nick); });
+}
 function toggleSocialUser(nick){
   if(state.socialSelected.has(nick)) state.socialSelected.delete(nick);
   else state.socialSelected.add(nick);
@@ -2043,9 +2383,13 @@ function renderSocial(){
   const soc = state.social;
   const grid = document.getElementById('socialGrid');
   renderSocialParticipantsPanel();
+  const empty = !soc || !soc.users || !soc.users.length;
+  ['socialTabs', 'socialLegend', 'socialTools'].forEach(id => document.getElementById(id).classList.toggle('hidden', empty));
+  const min = soc?.at ? Math.round((Date.now() / 1000 - soc.at) / 60) : 0;
+  document.getElementById('socialAt').textContent = soc?.at ? (min < 1 ? 'обновлено только что' : `обновлено ${min < 60 ? min + ' мин' : Math.round(min / 60) + ' ч'} назад`) : '';
 
-  if(!soc || !soc.users || !soc.users.length){
-    grid.innerHTML = emptyStateHtml('👥', 'Участники не найдены', 'Укажи свой ник Shikimori или добавь друзей выше.');
+  if(empty){
+    grid.innerHTML = emptyStateHtml('👥', 'Участники не найдены', soc?.error || 'Укажи свой ник Shikimori или добавь друзей выше.');
     return;
   }
 
@@ -2059,7 +2403,7 @@ function renderSocial(){
   const wants = (nick, r) => r && (r.status === 'planned' || r.status === 'rewatching' || (r.status === 'completed' && rewatchers.has(nick)));
   const hideAnons = localStorage.getItem('anime_social_hide_anons') !== '0';
 
-  const filtered = (soc.items || []).filter(item => {
+  const filtered = byGenre('social', (soc.items || []).filter(item => {
     if(hideAnons && item.status === 'anons') return false;
     const rates = item.rates || {};
     const myRate = rates[meNick];
@@ -2088,7 +2432,7 @@ function renderSocial(){
       return allSelRates.filter(r => r.status === 'completed').length >= 2;
     }
     return false;
-  });
+  }));
 
   grid.innerHTML = '';
   if(!filtered.length){
@@ -2133,19 +2477,24 @@ function renderShikiTabs(){
   });
 }
 
-async function loadShikiList(force=false){
+async function loadShikiList(force=false, silent=false){
   const nick = getSocialSettings().shikimori_nick;
   document.getElementById('shikiHeadTitle').textContent = `Мой список (${nick})`;
-  if(!force && state.shikiList){
+  if(!force && !silent && state.shikiList){
     renderShikiTabs();
     renderShikiGrid();
     return;
   }
   const grid = document.getElementById('shikiGrid');
+  if(!state.shikiList) state.shikiList = cacheGet('list');
   renderShikiTabs();
-  grid.innerHTML = Array(10).fill('<div class="skeleton skel-grid-card"></div>').join('');
+  if(state.shikiList) renderShikiGrid();
+  else grid.innerHTML = Array(10).fill('<div class="skeleton skel-grid-card"></div>').join('');
   try{
-    state.shikiList = await apiFetch('/shikimori/list?nick=' + encodeURIComponent(nick));
+    const { genres_pending, ...list } = await apiFetch('/shikimori/list?nick=' + encodeURIComponent(nick) + (force ? '&fresh=1' : ''));
+    state.shikiList = list;
+    cachePut('list', list);
+    refreshLater('list', { genres_pending }, () => loadShikiList(false, true));
     state.shikiWatchedMap = {};
     Object.values(state.shikiList).flat().forEach(it => {
       state.shikiWatchedMap[String(it.id)] = Number(it.episodes_watched || 0);
@@ -2153,6 +2502,7 @@ async function loadShikiList(force=false){
     renderShikiTabs();
     renderShikiGrid();
   }catch(err){
+    if(state.shikiList) return;
     grid.innerHTML = emptyStateHtml('⚠', 'Ошибка загрузки Shikimori', err.message);
   }
 }
@@ -2180,10 +2530,11 @@ function renderShikiGrid(){
       return ru.includes(q) || en.includes(q);
     });
   }
-  items = sortItemsList(items, sortMode);
+  items = sortItemsList(byGenre('shiki', items), sortMode);
 
   if(!items.length){
-    grid.innerHTML = emptyStateHtml('📭', q ? 'Ничего не найдено' : 'В этом разделе пусто', q ? 'Попробуй другой запрос.' : '');
+    const filtered = q || state.genreSel.shiki.size;
+    grid.innerHTML = emptyStateHtml('📭', filtered ? 'Ничего не найдено' : 'В этом разделе пусто', filtered ? 'Попробуй другой запрос или жанр.' : '');
     return;
   }
   items.forEach(it => {
@@ -2192,6 +2543,7 @@ function renderShikiGrid(){
     const pct = tot > 0 ? Math.round((w / tot) * 100) : (w > 0 ? 100 : 0);
     grid.appendChild(makeCard(it, {
       bottomBadge: `${w}/${tot || '?'} сер.`,
+      subText: it.my_score ? `моя оценка ${it.my_score}` : '',
       progressPct: pct
     }));
   });
@@ -2221,7 +2573,7 @@ function renderPlaylists(){
   names.forEach(name => {
     const box = document.createElement('div');
     box.style.marginBottom = '28px';
-    box.innerHTML = `<div class="bar"><h3>${esc(name)} <span class="row-count">${pls[name].length}</span></h3><button class="small danger" onclick="deletePlaylist('${esc(name)}')">Удалить</button></div>`;
+    box.innerHTML = `<div class="bar"><h3>${esc(name)} <span class="row-count">${pls[name].length}</span></h3><button class="small danger" onclick="deletePlaylist(${jsa(name)})">Удалить</button></div>`;
     const g = document.createElement('div');
     g.className = 'grid dense';
     if(!pls[name].length) g.innerHTML = emptyStateHtml('📂', 'Плейлист пуст');
@@ -2296,14 +2648,23 @@ async function openAnime(id, explicitEp=null, fromHash=false){
   stopPlayback();
   resetSkips();
   state.playToken++;
+  const load = ++state.loadToken;
+  state.openId = id;
+  state.iframeOnly = new Set();
+  state.wantPlay = false;
+  state.waitSource = false;
+  state.preloadAbort?.abort();
+  segCache.clear();
+  if(!state.roomFollowing) state.pendingSeek = 0;  // позиция прошлого тайтла к новому не относится
   document.getElementById('detailHead').innerHTML = '<div class="skeleton" style="height:260px;grid-column:1/-1"></div>';
   document.getElementById('epGrid').innerHTML = '';
   document.getElementById('sourceStatusStrip').innerHTML = '';
-  document.getElementById('playingSourceBadge').classList.add('hidden');
+  document.getElementById('franchiseWrap').innerHTML = '';
   setRouteBadge('Загрузка...', 'warn');
 
   try{
     const a = await apiFetch('/anime/' + encodeURIComponent(id));
+    if(load !== state.loadToken) return;  // уже открыли другой тайтл
     state.anime = a;
     state.sourceOrder = [];
     state.sourceTitles = {};
@@ -2319,7 +2680,8 @@ async function openAnime(id, explicitEp=null, fromHash=false){
     state.playerMode = pref.playerMode || 'hls';
     document.getElementById('selPlayer').value = state.playerMode;
 
-    const total = Number(a.episodes || a.episodes_aired || 1);
+    // У онгоинга показываем вышедшие серии, а не весь план: невышедшую включить нельзя
+    const total = Number((a.status === 'ongoing' && a.episodes_aired) || a.episodes || a.episodes_aired || 1);
     state.episodes = Array.from({length: Math.max(1, total)}, (_, i) => String(i + 1));
 
     const hist = state.data.history[String(a.id)];
@@ -2333,6 +2695,8 @@ async function openAnime(id, explicitEp=null, fromHash=false){
     loadFranchise(a.id);
     await loadAllSources(a.id, startEp);
   }catch(err){
+    if(load !== state.loadToken) return;
+    setRouteBadge('Не удалось загрузить', 'err');
     document.getElementById('detailHead').innerHTML = emptyStateHtml('⚠', 'Ошибка загрузки аниме', err.message);
   }
 }
@@ -2348,20 +2712,33 @@ async function loadFranchise(id){
     if(items.length < 2) return;
     const myText = m => !m ? '' : ({completed: '✓ Просмотрено', watching: `Смотрю · ${m.episodes}`, rewatching: 'Пересматриваю',
       planned: 'В планах', on_hold: 'Отложено', dropped: 'Брошено'}[m.status] || '');
-    wrap.innerHTML = `<div class="franchise"><h3>Порядок просмотра</h3><div class="fr-track">${items.map((it, i) => `
-      <a class="fr-item${it.current ? ' current' : ''}" href="#anime/${esc(it.id)}" data-id="${esc(it.id)}" title="${esc(it.name)}">
-        <img src="${esc(it.poster)}" alt="" loading="lazy"><span class="fr-num">${i + 1}</span>
-        <div class="fr-body"><div class="fr-name">${esc(it.name)}</div>
-        <div class="fr-sub">${esc([it.year, it.kind].filter(Boolean).join(' · '))}</div>
-        ${myText(it.my) ? `<span class="fr-my ${esc(it.my.status)}">${esc(myText(it.my))}</span>` : ''}</div>
-      </a>`).join('')}</div></div>`;
-    wrap.querySelectorAll('.fr-item').forEach(a => a.onclick = e => {
-      if(e.button !== 0 || e.ctrlKey || e.metaKey || a.classList.contains('current')) { if(a.classList.contains('current')) e.preventDefault(); return; }
-      e.preventDefault(); openAnime(a.dataset.id);
-    });
-    // Ленту крутим только по горизонтали: scrollIntoView дёргал страницу вниз к порядку просмотра
-    const cur = wrap.querySelector('.fr-item.current'), track = wrap.querySelector('.fr-track');
-    if(cur && track) track.scrollLeft = cur.offsetLeft - track.clientWidth / 2 + cur.offsetWidth / 2;
+    // Сразу видны части вокруг текущей с полными названиями, вся франшиза - по кнопке
+    const NEAR = 6, isMain = it => it.current || /TV|сериал|фильм/i.test(it.kind || '');
+    let all = false, mainOnly = false;
+    const render = () => {
+      const list = items.map((it, i) => ({ ...it, n: i + 1 })).filter(it => !mainOnly || isMain(it));
+      const cur = Math.max(0, list.findIndex(it => it.current));
+      const from = all || list.length <= NEAR ? 0 : Math.min(Math.max(0, cur - 2), list.length - NEAR);
+      const shown = all ? list : list.slice(from, from + NEAR);
+      wrap.innerHTML = `<div class="franchise"><div class="fr-head"><h3>Порядок просмотра</h3>
+        <span class="fr-pos">часть ${cur + 1} из ${list.length}</span>
+        ${items.length > NEAR && items.some(it => !isMain(it)) ? `<button type="button" class="small" data-act="main">${mainOnly ? 'С OVA и спешлами' : 'Только сериалы и фильмы'}</button>` : ''}
+        ${list.length > NEAR ? `<button type="button" class="small" data-act="all">${all ? 'Свернуть' : `Показать все ${list.length}`}</button>` : ''}
+        </div><div class="fr-list">${shown.map(it => `
+        <a class="fr-item${it.current ? ' current' : ''}" href="#anime/${esc(it.id)}" data-id="${esc(it.id)}">
+          <span class="fr-num">${it.n}</span><img src="${esc(it.poster)}" alt="" loading="lazy" decoding="async">
+          <div class="fr-body"><div class="fr-name">${esc(it.name)}</div>
+          <div class="fr-sub">${esc([it.year, it.kind].filter(Boolean).join(' · '))}</div>
+          ${myText(it.my) ? `<span class="fr-my ${esc(it.my.status)}">${esc(myText(it.my))}</span>` : ''}</div>
+        </a>`).join('')}</div></div>`;
+      wrap.querySelectorAll('[data-act]').forEach(b => b.onclick = () => { if(b.dataset.act === 'all') all = !all; else mainOnly = !mainOnly; render(); });
+      wrap.querySelectorAll('.fr-item').forEach(a => a.onclick = e => {
+        if(a.classList.contains('current')){ e.preventDefault(); return; }
+        if(e.button !== 0 || e.ctrlKey || e.metaKey) return;
+        e.preventDefault(); openAnime(a.dataset.id);
+      });
+    };
+    render();
   }catch{}
 }
 
@@ -2369,7 +2746,6 @@ function renderDetailHead(){
   const a = state.anime;
   const isFav = (state.data.favorites || []).some(f => String(f.id) === String(a.id));
   const plNames = Object.keys(state.data.playlists || {});
-  const nextEp = getFirstUnwatchedEp();
   const shikiW = state.shikiWatchedMap[String(a.id)] || 0;
   const scoreTxt = formatScore(a.score);
   const relBadge = getReleaseBadge(a);
@@ -2381,15 +2757,43 @@ function renderDetailHead(){
       <div class="chips">
         ${relBadge ? `<span class="chip accent">${esc(relBadge.text)}</span>` : (a.status ? `<span class="chip accent">${esc(a.status)}</span>` : '')}
         ${shikiW ? `<span class="chip">Shikimori: ${shikiW} сер.</span>` : ''}
-        ${(a.genres||[]).slice(0,6).map(g=>`<span class="chip">${esc(g)}</span>`).join('')}
+        ${(a.genres||[]).slice(0,6).map(g=>`<button type="button" class="chip" onclick="openCatalogGenre(${jsa(g)})" title="Ещё в этом жанре">${esc(g)}</button>`).join('')}
       </div>
-      <div class="desc">${esc(a.description || 'Описание отсутствует.')}</div>
+      <div class="desc clamp" id="descText">${esc(a.description || 'Описание отсутствует.')}</div>
+      ${(a.description || '').length > 260 ? `<button type="button" class="desc-more" onclick="document.getElementById('descText').classList.remove('clamp');this.remove()">Показать полностью</button>` : ''}
       <div class="actions">
-        <button class="primary" onclick="playEpisode(${jsa(String(nextEp))})">▶ Смотреть (серия ${esc(nextEp)})</button>
+        <button class="primary" id="watchBtn" onclick="watchCurrent()"></button>
         <button onclick="toggleFavorite()">${isFav ? '♥ В любимом' : '♡ В любимое'}</button>
         ${plNames.length ? `<select onchange="addToPlaylistSelect(this)"><option value="">+ В плейлист...</option>${plNames.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select>` : ''}
       </div>
     </div>`;
+  updateWatchBtn();
+}
+
+// Кнопка запускает ту серию, которая уже стоит в плеере, и показывает, с какого места
+function updateWatchBtn(){
+  const btn = document.getElementById('watchBtn');
+  if(!btn || !state.anime) return;
+  const h = state.data.history[String(state.anime.id)];
+  const at = h && String(h.ep) === String(state.curEp) && h.time > 5 && !isEpisodeWatched(state.anime.id, h.ep) ? h.time : 0;
+  btn.textContent = at ? `▶ Продолжить: серия ${state.curEp}, ${fmtTime(at)}` : `▶ Смотреть: серия ${state.curEp}`;
+}
+function watchCurrent(){
+  document.getElementById('videoWrap').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if(!document.getElementById('cpError').classList.contains('hidden')) retryPlayback();
+  else if(state.streamEp === state.curEp) videoEl.play().catch(() => {});
+  else { state.wantPlay = true; state.noAutoplay = false; }  // серия ещё загружается - пойдёт сама
+}
+function retryPlayback(){
+  // Не открылся сам тайтл - открываем его, а не прошлый
+  if(!state.anime || String(state.anime.id) !== String(state.openId)){ if(state.openId) openAnime(state.openId); else location.reload(); return; }
+  // В комнате догоняем общее время, а не отматываем всех на начало
+  if(state.room?.state){ state.roomFollowing = true; state.pendingSeek = roomExpectedPosition(); }
+  setRouteBadge('Загрузка...', 'warn');
+  state.loadToken++;
+  state.playToken++;
+  state.wantPlay = true;
+  loadAllSources(state.anime.id, state.curEp);
 }
 
 async function toggleFavorite(){
@@ -2419,7 +2823,9 @@ async function addToPlaylistSelect(sel){
 function renderEpisodes(){
   const grid = document.getElementById('epGrid');
   grid.innerHTML = '';
-  document.getElementById('epCountInfo').textContent = `Всего: ${state.episodes.length}`;
+  const planned = Number(state.anime.episodes_total || 0);
+  document.getElementById('epCountInfo').textContent = planned > state.episodes.length
+    ? `Вышло ${state.episodes.length} из ${planned}` : `Всего: ${state.episodes.length}`;
   state.episodes.forEach(ep => {
     const btn = document.createElement('button');
     btn.className = 'ep-btn';
@@ -2427,7 +2833,7 @@ function renderEpisodes(){
     if(w) btn.classList.add('watched');
     if(String(ep) === String(state.curEp)) btn.classList.add('current');
     btn.innerHTML = `${esc(ep)}${w ? '<span class="ep-mark">✓</span>' : ''}`;
-    btn.onclick = () => playEpisode(String(ep));
+    btn.onclick = () => { if(String(ep) !== String(state.curEp)) state.pendingSeek = 0; playEpisode(String(ep)); };
     grid.appendChild(btn);
   });
 }
@@ -2446,60 +2852,60 @@ async function toggleCurrentWatched(){
 
 // --- NEW WATCH API: Parallel Sources + Auto Failover ---
 async function loadAllSources(animeId, startEp){
-  const token = state.playToken;
+  // Свой счётчик: запуск серии меняет playToken, и ответы остальных источников раньше терялись
+  const token = state.loadToken;
   try{
     const meta = await apiFetch('/watch/sources?shikimori_id=' + encodeURIComponent(animeId));
-    if(token !== state.playToken) return;
+    if(token !== state.loadToken) return;
     state.sourceOrder = meta.order || [];
     state.sourceTitles = meta.titles || {};
     state.sourceOrder.forEach(src => { state.sourceData[src] = { loading: true }; });
-    renderSourceControls();
     renderSourceStrip();
 
     let startedPlayback = false;
     const promises = state.sourceOrder.map(async src => {
       try{
         const res = await apiFetch(`/watch/source?src=${encodeURIComponent(src)}&shikimori_id=${encodeURIComponent(animeId)}`);
-        if(token !== state.playToken) return;
+        if(token !== state.loadToken) return;
         if(res.error){
           state.sourceData[src] = { loading: false, error: res.error };
         } else {
           state.sourceData[src] = { loading: false, ...res };
         }
       }catch(err){
-        if(token !== state.playToken) return;
+        if(token !== state.loadToken) return;
         state.sourceData[src] = { loading: false, error: err.message };
       }
 
-      renderSourceControls();
       renderSourceStrip();
       syncEpisodesFromSources();
       renderVoiceMenu();
+      // Ответил после запуска - становится запасным, если текущий источник сломается
+      const late = state.sourceData[src];
+      if(startedPlayback && state.sourcePref === 'auto' && !late.error && sourceHasEp(late, state.curEp)
+        && !(state.autoCandidates || []).some(c => c.src === src))
+        state.autoCandidates.push({ src, voice: matchVoiceForSource(src, state.curEp) || pickDefaultVoice(late) });
 
-      if(!startedPlayback){
-        if(state.sourcePref !== 'auto'){
-          if(src === state.sourcePref && !state.sourceData[src].error){
-            startedPlayback = true;
-            playEpisode(startEp, true);
-          }
-        } else {
-          const firstReady = findFirstReadyAutoSource(startEp);
-          if(firstReady){
-            startedPlayback = true;
-            playEpisode(startEp, true);
-          }
+      // Серия - та, что выбрана сейчас: пока источники отвечали, могли нажать другую
+      if(!startedPlayback || state.waitSource){
+        const ready = state.sourcePref !== 'auto' ? src === state.sourcePref && !state.sourceData[src].error : findFirstReadyAutoSource(state.curEp);
+        if(ready){
+          startedPlayback = true;
+          playEpisode(state.curEp, true);
         }
       }
     });
 
     await Promise.all(promises);
-    if(token !== state.playToken) return;
+    if(token !== state.loadToken) return;
+    if(state.waitSource) playEpisode(state.curEp, !state.wantPlay);
     if(!startedPlayback){
       const anyOk = state.sourceOrder.some(s => state.sourceData[s] && !state.sourceData[s].error);
-      if(anyOk) playEpisode(startEp, true);
+      if(anyOk) playEpisode(state.curEp, true);
       else setRouteBadge('Нет доступных источников', 'err');
     }
   }catch(err){
+    if(token !== state.loadToken) return;
     setRouteBadge('Ошибка источников', 'err');
     toast('Источники: ' + err.message);
   }
@@ -2515,7 +2921,7 @@ function findFirstReadyAutoSource(ep){
   for(const src of state.sourceOrder){
     const d = state.sourceData[src];
     if(!d || d.loading) return null;
-    if(!d.error && sourceHasEp(d, ep)) return src;
+    if(!d.error && sourceHasEp(d, ep) && !state.iframeOnly.has(src)) return src;
   }
   return null;
 }
@@ -2530,15 +2936,16 @@ function sourceHasEp(d, ep){
 
 function syncEpisodesFromSources(){
   let best = state.episodes;
+  // Серий не больше, чем в самом тайтле: некоторые источники добавляют к сезону спешлы
+  const max = Number(state.anime?.episodes_total || 0);
   if(state.sourcePref !== 'auto'){
     const d = state.sourceData[state.sourcePref];
     if(d && !d.error && d.episodes?.length) best = d.episodes.map(String);
   } else {
     for(const src of state.sourceOrder){
       const d = state.sourceData[src];
-      if(d && !d.error && d.episodes?.length > best.length){
-        best = d.episodes.map(String);
-      }
+      const eps = (!d?.error && d?.episodes || []).map(String).filter(e => !max || Number(e) <= max);
+      if(eps.length > best.length) best = eps;
     }
   }
   if(best.length && best.length !== state.episodes.length){
@@ -2547,40 +2954,28 @@ function syncEpisodesFromSources(){
   }
 }
 
-function renderSourceControls(){
-  const sel = document.getElementById('selSource');
-  sel.innerHTML = '<option value="auto">Авто (лучший)</option>';
-  state.sourceOrder.forEach(src => {
-    const d = state.sourceData[src];
-    const title = state.sourceTitles[src] || src;
-    const o = document.createElement('option');
-    o.value = src;
-    if(d?.loading) o.textContent = `${title} (...)`;
-    else if(d?.error) { o.textContent = `${title} (нет)`; o.disabled = true; }
-    else o.textContent = `${title}${d?.lang ? ' ['+d.lang.toUpperCase()+']' : ''}`;
-    sel.appendChild(o);
-  });
-  sel.value = state.sourcePref;
-}
-
+// Источник выбирается в одном месте: "Авто", доступные, в конце недоступные (по нажатию - почему)
 function renderSourceStrip(){
   const strip = document.getElementById('sourceStatusStrip');
-  strip.innerHTML = '';
-  state.sourceOrder.forEach(src => {
-    const d = state.sourceData[src] || { loading: true };
-    const chip = document.createElement('span');
-    const cls = d.loading ? 'loading' : (d.error ? 'fail' : 'ok');
-    const isAct = state.activeSource === src;
-    chip.className = `src-chip ${cls}${isAct ? ' active' : ''}`;
-    chip.innerHTML = `<span class="src-dot"></span>${esc(state.sourceTitles[src] || src)}`;
-    if(!d.loading && !d.error){
-      chip.onclick = () => {
-        state.sourcePref = src;
-        document.getElementById('selSource').value = src;
-        onSourceChange();
-      };
-    }
+  strip.innerHTML = '<span class="src-label">Источник</span>';
+  const add = (title, cls, onclick) => {
+    const chip = document.createElement('button');
+    chip.type = 'button'; chip.className = 'src-chip ' + cls;
+    chip.innerHTML = `<span class="src-dot"></span>${esc(title)}`;
+    chip.onclick = onclick;
     strip.appendChild(chip);
+  };
+  add('Авто', 'auto ok' + (state.sourcePref === 'auto' ? ' active' : ''), () => pickSource('auto'));
+  const failed = src => state.sourceData[src]?.error ? 1 : 0;
+  [...state.sourceOrder].sort((a, b) => failed(a) - failed(b)).forEach(src => {
+    const d = state.sourceData[src] || { loading: true };
+    const title = state.sourceTitles[src] || src;
+    const cls = (d.loading ? 'loading' : (d.error ? 'fail' : 'ok')) + (state.sourcePref === src ? ' active' : '') + (state.activeSource === src ? ' playing' : '');
+    add(title + (d.lang === 'en' ? ' · EN' : ''), cls, () => {
+      if(d.loading) toast(`${title}: ещё проверяю`);
+      else if(d.error) toast(`${title}: ${d.error}`);
+      else pickSource(src);
+    });
   });
 }
 
@@ -2693,7 +3088,15 @@ function selectVoice(key, title){
   document.getElementById('voiceDdLabel').textContent = title;
   document.getElementById('voiceDdMenu').classList.add('hidden');
   saveSourcePref(state.anime.id);
-  if(state.curEp) playEpisode(state.curEp);
+  replayHere();
+}
+// Перезапуск той же серии (другая озвучка или источник) - с того же места и без запуска, если стояла пауза
+function replayHere(){
+  if(!state.curEp) return;
+  if(state.streamEp === state.curEp){
+    state.pendingSeek = videoEl.currentTime || 0;
+    playEpisode(state.curEp, videoEl.paused && !state.room);
+  } else playEpisode(state.curEp, true);
 }
 
 // Озвучка по умолчанию: популярные русские студии, потом любая озвучка, потом субтитры
@@ -2728,16 +3131,18 @@ function matchVoiceForSource(src, ep){
 }
 
 // --- Control Handlers ---
-function onSourceChange(){
-  state.sourcePref = document.getElementById('selSource').value;
+function pickSource(src){
+  state.sourcePref = src;
   resetSkips();
   saveSourcePref(state.anime.id);
   syncEpisodesFromSources();
   renderVoiceMenu();
-  if(state.curEp) playEpisode(state.curEp);
+  renderSourceStrip();
+  replayHere();
 }
 function onQualityChange(){
-  state.quality = document.getElementById('selQuality').value;
+  // Запоминается название, а не номер в списке: у другого источника номер значит другое качество
+  state.quality = getSelectedStream()?.quality || '';
   saveSourcePref(state.anime.id);
   const v = document.getElementById('videoEl');
   state.pendingSeek = v.currentTime || 0;
@@ -2770,7 +3175,9 @@ function resetSkips(){
 }
 
 async function playEpisode(ep, fromOpen=false){
-  state.noAutoplay = !!fromOpen;
+  state.noAutoplay = !!fromOpen && !state.wantPlay;
+  state.wantPlay = false;
+  state.preloadAbort?.abort();  // что успело загрузиться, плеер возьмёт из памяти
   state.curEp = String(ep);
   state.finishedEp = null;
   state.streamEp = null;
@@ -2779,6 +3186,7 @@ async function playEpisode(ep, fromOpen=false){
   resetSkips();
   document.getElementById('curEpLabel').textContent = `Серия ${ep}`;
   renderEpisodes();
+  updateWatchBtn();
 
   // Build ordered candidate list
   const candidates = [];
@@ -2802,9 +3210,19 @@ async function playEpisode(ep, fromOpen=false){
       if(vId !== null && state.voiceKey) matched.push({ src, voice: vId });
       else fallback.push({ src, voice: pickDefaultVoice(d) });
     });
-    candidates.push(...matched, ...fallback);
+    const own = c => !state.iframeOnly.has(c.src), found = [...matched, ...fallback];
+    candidates.push(...found.filter(own), ...found.filter(c => !own(c)));
   }
 
+  state.waitSource = false;
+  if(!candidates.length && state.sourceOrder.some(s => state.sourceData[s]?.loading)){
+    // Источники ещё проверяются - серия включится, когда ответит первый подходящий
+    stopPlayback();
+    state.waitSource = true;
+    state.wantPlay = !fromOpen;
+    setRouteBadge('Проверяю источники...', 'warn');
+    return;
+  }
   if(!candidates.length){
     stopPlayback();
     setRouteBadge('Серия не найдена', 'err');
@@ -2836,9 +3254,6 @@ async function tryCandidate(idx, token){
     state.autoVoiceTitle = dv ? dv.title : '';
     document.getElementById('voiceDdLabel').textContent = state.autoVoiceTitle ? `Авто: ${state.autoVoiceTitle}` : 'Авто';
   }
-  const badge = document.getElementById('playingSourceBadge');
-  badge.textContent = `Источник: ${state.sourceTitles[cand.src] || cand.src}`;
-  badge.classList.remove('hidden');
   setRouteBadge(`Запрос ${state.sourceTitles[cand.src] || cand.src}...`, 'warn');
 
   try{
@@ -2861,14 +3276,23 @@ async function tryCandidate(idx, token){
 
     if(state.playerMode === 'iframe' && state.iframeUrl && !state.room){
       renderIframe();
-      reportSource(cand.src, true);
       return;
     }
 
     if(!state.streams.length){
       if(state.iframeUrl && !state.room){
+        // Чужой встроенный плеер - без истории, качества и комнат: только если своего видео нет ни у кого
+        state.iframeOnly.add(cand.src);
+        if(state.sourcePref === 'auto'){
+          if(state.autoCandidates.slice(idx + 1).some(c => !state.iframeOnly.has(c.src))){ tryCandidate(idx + 1, token); return; }
+          if(state.sourceOrder.some(s => state.sourceData[s]?.loading)){
+            state.waitSource = true;
+            state.wantPlay = !state.noAutoplay;
+            setRouteBadge('Проверяю источники...', 'warn');
+            return;
+          }
+        }
         renderIframe();
-        reportSource(cand.src, true);
         return;
       }
       reportSource(cand.src, false);
@@ -2876,6 +3300,7 @@ async function tryCandidate(idx, token){
       return;
     }
 
+    document.getElementById('selPlayer').value = 'hls';
     populateQualities();
     startStreamPlayback(token);
   }catch(err){
@@ -2957,7 +3382,108 @@ function renderIframe(){
   document.getElementById('cpOverlay').classList.add('hidden');
   ifr.classList.remove('hidden');
   ifr.src = state.iframeUrl;
-  setRouteBadge('Iframe плеер', '');
+  document.getElementById('selPlayer').value = 'iframe';
+  setRouteBadge('Плеер источника', '');
+  document.getElementById('selQuality').innerHTML = '<option>В самом плеере</option>';
+}
+
+// --- Предзагрузка следующей серии: первые 30 с видео заранее в памяти, переход без ожидания ---
+const SEG_AHEAD = 30;
+const segCache = new Map();  // адрес куска -> байты; hls.js берёт их отсюда вместо сети
+const CachedLoader = window.Hls && class extends Hls.DefaultConfig.loader {
+  load(context, config, callbacks){
+    const hit = segCache.get(context.url);
+    if(!hit || context.rangeEnd){ super.load(context, config, callbacks); return; }
+    segCache.delete(context.url);
+    const now = performance.now(), stats = this.stats;
+    stats.loading.start = stats.loading.first = now; stats.loading.end = now + 1;
+    stats.loaded = stats.total = hit.byteLength;
+    setTimeout(() => { if(!stats.aborted) callbacks.onSuccess({ url: context.url, data: hit, code: 200 }, stats, context, null); }, 0);
+  }
+};
+async function preloadNext(){
+  if(localStorage.getItem('anime_preload') === '0' || !state.hls || state.streamEp !== state.curEp || document.hidden && videoEl.paused) return;
+  const dur = videoEl.duration || 0, left = dur - videoEl.currentTime;
+  // Сначала текущая серия: до конца меньше 4 минут и она загружена на минуту вперёд или целиком
+  if(!dur || left > 240 || roomAhead() < Math.min(60, left - 2) || !hasNextEpisode()) return;
+  const idx = state.episodes.findIndex(e => String(e) === String(state.curEp)), next = String(state.episodes[idx + 1]);
+  const cand = (state.autoCandidates || [])[state.autoCandidateIdx || 0];
+  if(!cand) return;
+  const key = streamKey(cand.src, state.anime.id, next, cand.voice || '');
+  if(state.preloadKey === key) return;
+  state.preloadKey = key;
+  segCache.clear();
+  const stop = state.preloadAbort = new AbortController();
+  try{
+    // Ссылка, взятая в начале серии, к её концу протухает - берём заново
+    const old = streamPrefetch.get(key);
+    if(old && Date.now() - old.at > 8 * 60 * 1000) streamPrefetch.delete(key);
+    prefetchNextEpisode();
+    const res = await streamPrefetch.get(key)?.promise;
+    const st = (res?.streams || []).find(s => s.quality === state.quality) || res?.streams?.[0];
+    const url = st?.hls && st.urls[state.activeRoute];
+    if(!url) return;
+    const base = new URL(url, location.href).href;
+    const lines = (await (await fetch(base, { signal: stop.signal })).text()).split('\n').map(x => x.trim());
+    if(lines.some(x => x.startsWith('#EXT-X-STREAM-INF'))) return;
+    // Начало серии, а с автопропуском - сразу место после опенинга
+    const op = document.getElementById('chkAutoSkip').checked && (res.skips || []).find(s => s.type === 'op' && Number(s.start) <= 3);
+    const from = op ? Number(op.end) : 0;
+    let t = 0, len = 0;
+    for(const line of lines){
+      if(line.startsWith('#EXTINF:')) len = parseFloat(line.slice(8)) || 0;
+      else if(line && !line.startsWith('#')){
+        if(t + len > from && t < from + SEG_AHEAD){
+          const seg = new URL(line, base).href, r = await fetch(seg, { signal: stop.signal });
+          if(r.ok) segCache.set(seg, await r.arrayBuffer());
+        }
+        t += len;
+        if(t >= from + SEG_AHEAD) break;
+      }
+    }
+  }catch{ /* не вышло - серия загрузится как обычно */ }
+}
+setInterval(preloadNext, 4000);
+
+// --- Интернет не успевает за качеством - на ступень ниже ---
+function lowerQuality(){
+  if(localStorage.getItem('anime_auto_quality') === '0' || !state.streams?.length || state.reconnectTimer || state.reconnecting
+    || Date.now() - (state.lowerAt || 0) < 20000) return false;
+  const sel = document.getElementById('selQuality'), h = s => parseInt(s?.quality) || 0;
+  const now = h(getSelectedStream());
+  const next = state.streams.map((s, i) => ({ i, q: h(s) })).filter(x => x.q && x.q < now).sort((a, b) => b.q - a.q)[0];
+  if(!next) return false;
+  state.lowerAt = Date.now();
+  sel.value = String(next.i);
+  // Выбор пользователя не меняется: следующее аниме снова начнёт с него
+  state.pendingSeek = state.room ? roomExpectedPosition() : videoEl.currentTime || 0;
+  state.noAutoplay = videoEl.paused && !state.room;
+  toast(`Интернет не успевает, качество снижено до ${state.streams[next.i].quality}`);
+  startStreamPlayback();
+  return true;
+}
+// Последняя секунда серии: данных впереди нет, но это конец, а не зависание
+function nearEnd(){ const d = videoEl.duration || 0; return d > 0 && d - videoEl.currentTime < 1; }
+// Видео часто кончается на 0,1 с раньше заявленной длины: плеер стоит на последнем кадре, а события "ended" нет
+setInterval(() => {
+  const t = videoEl.currentTime;
+  if(nearEnd() && !videoEl.paused && !videoEl.ended && t === state.endT) finishEpisode();
+  state.endT = t;
+}, 700);
+
+// Стою без кадров дольше 8 с, а кусок качается; или два куска подряд грузились дольше, чем играются
+setInterval(() => {
+  const stuck = state.hls && state.streamEp === state.curEp && videoEl.readyState < 3 && !nearEnd() && (!videoEl.paused || state.room?.buffering)
+    && (state.loadingFrag?.stats?.loaded || 0) > 0;
+  if(!stuck){ state.stuckAt = 0; return; }
+  state.stuckAt = state.stuckAt || Date.now();
+  // В комнате остальные ждут: с новым качеством отсчёт ожидания начинается заново
+  if(Date.now() - state.stuckAt > 8000 && lowerQuality()){ state.stuckAt = 0; if(state.roomBufSince) state.roomBufSince = Date.now(); }
+}, 1000);
+function noteFragSpeed(frag){
+  const l = frag.stats.loading, sec = (l.end - l.start) / 1000;
+  state.slowFrags = frag.duration > 2 && sec > frag.duration * 1.1 ? (state.slowFrags || 0) + 1 : 0;
+  if(state.slowFrags >= 2 && roomAhead() < 20 && lowerQuality()) state.slowFrags = 0;
 }
 
 function stopPlayback(){
@@ -2972,6 +3498,7 @@ function stopPlayback(){
   clearTimeout(state.failoverTimer);
   clearInterval(state.progressTimer);
   if(state.hls){ state.hls.destroy(); state.hls = null; }
+  state.loadingFrag = null;
   const v = document.getElementById('videoEl');
   v.pause();
   v.oncanplay = null;
@@ -2993,6 +3520,8 @@ function setRouteBadge(text, cls=''){
   b.className = 'route-pill ' + cls;
   // Пока идёт подбор источника и выхода - крутилка в плеере с тем же текстом
   if(cls === 'warn') showSpinner(text); else hideSpinner();
+  document.getElementById('cpErrorText').textContent = cls === 'err' ? text : '';
+  document.getElementById('cpError').classList.toggle('hidden', cls !== 'err');
   // Видео не запустилось ни одним путём - в комнате не держать остальных в ожидании меня
   if(cls === 'err' && state.room){
     state.roomFollowing = false;
@@ -3009,7 +3538,14 @@ function showSpinner(text=''){
   document.getElementById('cpSpinnerText').textContent = text;
   el.classList.remove('hidden');
 }
-function hideSpinner(){ document.getElementById('cpSpinner')?.classList.add('hidden'); }
+function hideSpinner(){ document.getElementById('cpSpinner')?.classList.add('hidden'); updateBigPlay(); }
+// Крупная кнопка пуска: видео готово и стоит на паузе, никто не грузится
+function updateBigPlay(){
+  const busy = id => !document.getElementById(id).classList.contains('hidden');
+  const waiting = state.room && (state.room.buffering || (state.room.members || []).some(x => x.buffering));
+  document.getElementById('cpBigPlay').classList.toggle('hidden',
+    !(videoEl.paused && videoEl.readyState > 0 && !videoEl.ended && !busy('cpSpinner') && !busy('cpError') && !waiting && !state.parkTimer));
+}
 
 function startStreamPlayback(token = state.playToken){
   if(state.playerMode === 'iframe' && state.iframeUrl && !state.room){
@@ -3049,19 +3585,21 @@ function tryRouteIndex(st, chain, idx, token){
   setRouteBadge(`Подключение: ${ROUTE_LABELS[route]}...`, 'warn');
 
   const v = document.getElementById('videoEl');
-  let started = false;
+  let started = false, gotFrag = false;
+  const wantSeek = state.pendingSeek, wasReconnecting = state.reconnecting, wasNoAutoplay = state.noAutoplay;
   const failNext = () => {
     if(started || token !== state.playToken) return;
     clearTimeout(state.failoverTimer);
     tryRouteIndex(st, chain, idx + 1, token);
   };
-  state.failoverTimer = setTimeout(failNext, 8000);
+  // Последний путь к этому источнику ждём дольше: медленный ответ лучше ухода на чужой встроенный плеер
+  state.failoverTimer = setTimeout(failNext, chain.slice(idx + 1).some(r => st.urls[r]) ? 8000 : 20000);
 
   const onReady = () => {
     if(started || token !== state.playToken) return;
     started = true;
     clearTimeout(state.failoverTimer);
-    setRouteBadge(`Через: ${ROUTE_LABELS[route]}`, '');
+    setRouteBadge(route === 'direct' ? 'Напрямую' : `Через: ${ROUTE_LABELS[route]}`, '');
     state.reconnecting = false;
     state.streamEp = state.curEp;
     if(state.roomFailed && state.room){ state.roomFailed = false; roomSend('buffer', { buffering: false, failed: false }); }
@@ -3100,20 +3638,22 @@ function tryRouteIndex(st, chain, idx, token){
   if(st.hls && window.Hls && Hls.isSupported()){
     // Запас 3 минуты вперёд: скорость до CDN бывает всего в 1,5 раза выше битрейта (замер 21.12: 2 Мбит/с при
     // 1,3 Мбит/с у 720p), и с буфером в 30 с любая просадка канала останавливала видео
-    const hls = new Hls({ maxBufferLength: 180, maxMaxBufferLength: 300, maxBufferSize: 200 * 1000 * 1000,
+    const hls = new Hls({ maxBufferLength: 180, maxMaxBufferLength: 300, maxBufferSize: 200 * 1000 * 1000, ...(CachedLoader ? { fLoader: CachedLoader } : {}),
       backBufferLength: 30, enableWorker: true, startPosition: startAt > 0 ? startAt : -1 });
     state.hls = hls;
     hls.loadSource(url);
     hls.attachMedia(v);
     hls.on(Hls.Events.MANIFEST_PARSED, onReady);
-    hls.on(Hls.Events.FRAG_LOADED, () => { state.reconnectTry = 0; });
+    hls.on(Hls.Events.FRAG_LOADED, (_, d) => { state.reconnectTry = 0; noteFragSpeed(d.frag); });
     // Какой кусок качается сейчас: по его байтам видно, что медленная загрузка идёт, а не зависла
     hls.on(Hls.Events.FRAG_LOADING, (_, d) => { state.loadingFrag = d.frag; });
     // Продолжение с истории или перемотка попадает на 0,1-0,3 с раньше загруженного куска: на паузе плеер так и
     // грузится вечно, сдвигаем на начало куска (в комнате то же делает сверка раз в секунду)
-    hls.on(Hls.Events.FRAG_BUFFERED, () => { if(videoEl.paused || videoEl.seeking) roomNudgeGap(); });
+    hls.on(Hls.Events.FRAG_BUFFERED, () => { gotFrag = true; if(videoEl.paused || videoEl.seeking) roomNudgeGap(); });
     hls.on(Hls.Events.ERROR, (_, data) => {
       if(!data.fatal) return;
+      // Плейлист отдался, а само видео нет - пробуем следующий выход, а не переподключаемся к этому же
+      if(started && !gotFrag){ started = false; state.pendingSeek = wantSeek; state.reconnecting = wasReconnecting; state.noAutoplay = wasNoAutoplay; }
       if(!started){ failNext(); return; }
       if(data.type === Hls.ErrorTypes.MEDIA_ERROR){ hls.recoverMediaError(); return; }
       reconnectStream(token);
@@ -3172,8 +3712,7 @@ function autoUnmute(){
 function openExternalPlayer(){
   const st = getSelectedStream();
   if(!st || !st.urls){ toast('Нет активного потока'); return; }
-  const route = state.activeRoute || (state.routePref === 'auto' ? 'nl' : state.routePref);
-  let url = st.urls[route] || st.urls.nl || st.urls.direct;
+  let url = st.urls[state.activeRoute] || ROUTE_CHAIN.map(r => st.urls[r]).find(Boolean) || '';
   if(url.startsWith('/')) url = location.origin + url;
   const isAndroid = /Android/i.test(navigator.userAgent);
   if(isAndroid){
@@ -3304,7 +3843,7 @@ function stepEpisode(delta){
   const idx = state.episodes.findIndex(e => String(e) === String(state.curEp));
   if(idx < 0) return;
   const next = state.episodes[idx + delta];
-  if(next !== undefined) playEpisode(String(next));
+  if(next !== undefined){ state.pendingSeek = 0; playEpisode(String(next)); }
 }
 
 // --- Custom Player Controls & Preview ---
@@ -3386,8 +3925,10 @@ function updateSubBtnUI(){
 }
 
 function syncCustomControls(){
-  const dur = videoEl.duration || 0;
-  const cur = videoEl.currentTime || 0;
+  // Поток перезапускается (другое качество, обрыв): показываем место, с которого он продолжится, а не 0:00
+  const dur = videoEl.duration || (state.pendingSeek && state.lastDur) || 0;
+  const cur = videoEl.currentTime || state.pendingSeek || 0;
+  if(videoEl.duration) state.lastDur = videoEl.duration;
   const pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : 0;
   document.getElementById('cpPlayBtn').textContent = videoEl.paused ? '▶' : '⏸';
   document.getElementById('cpTime').textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
@@ -3411,6 +3952,7 @@ function syncCustomControls(){
   document.getElementById('cpMuteBtn').textContent = (videoEl.muted || vol === 0) ? '🔇' : (vol < 0.5 ? '🔉' : '🔊');
   updateSubBtnUI();
   updateNextBtnUI();
+  updateBigPlay();
 }
 
 function showControlsTemporarily(){
@@ -3879,33 +4421,25 @@ async function saveProgress(forceWatched){
   const cur = videoEl.currentTime || 0;
   if(!forceWatched && (!state.progressDirty || cur <= 3 || state.streamEp !== state.curEp)) return;
   state.progressDirty = false;
-  // Сначала у себя: главная рисует "Продолжить" сразу, не дожидаясь ответа сервера
-  state.data.history[String(state.anime.id)] = {
-    id: state.anime.id, title: state.anime.russian || state.anime.name,
-    poster: state.anime.poster, ep: state.curEp, time: cur, duration: dur, updated: Date.now()/1000
-  };
   const markW = forceWatched || (dur > 0 && cur / dur >= 0.85);
+  // Тайтл и серия запоминаются до запроса: пока он идёт, плеер мог уйти на следующую серию
+  const a = state.anime, ep = String(state.curEp);
+  const rec = { id: a.id, title: a.russian || a.name, poster: a.poster, ep, time: cur, duration: dur, episodes: a.episodes_total || 0 };
+  // Сначала у себя: главная рисует "Продолжить" сразу, не дожидаясь ответа сервера
+  state.data.history[String(a.id)] = { ...rec, updated: Date.now()/1000 };
   try{
     await apiFetch('/data/progress', {
       method:'POST', keepalive: true,
-      body: JSON.stringify({
-        id: state.anime.id,
-        title: state.anime.russian || state.anime.name,
-        poster: state.anime.poster,
-        ep: state.curEp,
-        time: cur,
-        duration: dur,
-        source: state.activeSource || state.sourcePref,
-        mark_watched: markW
-      })
+      body: JSON.stringify({ ...rec, source: state.activeSource || state.sourcePref, mark_watched: markW })
     });
     if(markW){
-      const arr = new Set((state.data.watched[String(state.anime.id)] || []).map(String));
-      arr.add(String(state.curEp));
-      state.data.watched[String(state.anime.id)] = [...arr];
-      renderEpisodes();
+      const arr = new Set((state.data.watched[String(a.id)] || []).map(String));
+      const isNew = !arr.has(ep);
+      arr.add(ep);
+      state.data.watched[String(a.id)] = [...arr];
+      if(isNew && state.anime === a) renderEpisodes();
     }
-  }catch{}
+  }catch{ state.progressDirty = true; }  // сеть пропала - запишется при следующем сохранении
 }
 
 // --- Keyboard Shortcuts ---
@@ -3913,7 +4447,10 @@ document.addEventListener('keydown', e => {
   if(state.tab !== 'detail') return;
   if(['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)) return;
   const v = videoEl;
-  const k = e.key.toLowerCase();
+  if(e.ctrlKey || e.metaKey || e.altKey || document.querySelector('.modal-overlay:not(.hidden)')) return;
+  if(e.key === '?' || (e.code === 'Slash' && e.shiftKey)){ e.preventDefault(); toggleHelp(true); return; }
+  // Буква - по месту на клавиатуре: в русской раскладке клавиши те же
+  const k = /^Key/.test(e.code || '') ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
   if(k === ' ' || k === 'k'){ e.preventDefault(); v.paused ? v.play() : v.pause(); showControlsTemporarily(); }
   else if(k === 'arrowright'){ e.preventDefault(); v.currentTime += 5; showControlsTemporarily(); }
   else if(k === 'arrowleft'){ e.preventDefault(); v.currentTime -= 5; showControlsTemporarily(); }
@@ -3925,6 +4462,12 @@ document.addEventListener('keydown', e => {
   else if(k === 'n'){ stepEpisode(1); }
   else if(k === 'p'){ stepEpisode(-1); }
 });
+
+function toggleHelp(on){ document.getElementById('helpModal').classList.toggle('hidden', !on); }
+document.addEventListener('keydown', e => {
+  if(e.key === 'Escape') ['helpModal', 'settingsModal', 'genreModal'].forEach(id => document.getElementById(id).classList.add('hidden'));
+});
+document.getElementById('cpBigPlay').onclick = () => videoEl.play().catch(() => {});
 
 // --- Boot ---
 async function boot(){
@@ -3941,7 +4484,10 @@ async function boot(){
     handleHashChange();
     loadHome();
     loadShikiList(false);
-  }catch{}
+  }catch(err){
+    if(document.getElementById('loginOverlay').classList.contains('hidden'))
+      document.getElementById('homeRows').innerHTML = emptyStateHtml('⚠', 'Сервер не отвечает', err.message) + '<div class="more-wrap"><button class="primary" onclick="location.reload()">Повторить</button></div>';
+  }
 }
 // --- Совместный просмотр ---
 // Комната на сервере держит общее состояние, события приходят потоком (EventSource). Общая пауза, перемотка,
@@ -4396,6 +4942,11 @@ function roomDriftCheck(){
   if(!state.room.state || state.roomFollowing) return;
   const st = state.room.state;
   const base = st.rate || 1;
+  // Серия кончилась, а следующую никто не включил: в момент конца ведущий как раз менялся. Включает нынешний
+  if((videoEl.ended || nearEnd()) && state.streamEp === state.curEp && leader && st.playing && String(st.ep) === String(state.curEp) && document.getElementById('chkAutoNext').checked && hasNextEpisode()){
+    state.roomEndedAt = state.roomEndedAt || Date.now();
+    if(Date.now() - state.roomEndedAt > 6000){ state.roomEndedAt = 0; stepEpisode(1); return; }
+  } else state.roomEndedAt = 0;
   const me = roomMemberId();
   const others = (state.room.members || []).some(x => x.buffering && x.id !== me);
 
@@ -4424,7 +4975,7 @@ function roomDriftCheck(){
   }
 
   // Плеер должен идти, а время стоит две проверки подряд - считаем, что грузимся
-  if(st.playing && !others && !videoEl.paused && !videoEl.seeking){
+  if(st.playing && !others && !videoEl.paused && !videoEl.seeking && !nearEnd()){
     const t = videoEl.currentTime;
     if(Math.abs(t - (state.roomLastT ?? -1)) < 0.05){ if(++state.roomStuck >= 2){ if(!state.room.buffering) roomNoteStall(); roomSetBuffering(true); } }
     else { state.roomStuck = 0; if(state.room.buffering && roomReadyEnough()) roomSetBuffering(false); }
@@ -4585,7 +5136,7 @@ videoEl.addEventListener('ratechange', () => {
 videoEl.addEventListener('waiting', () => {
   if(!state.room || videoEl.paused) return;
   clearTimeout(state.roomWaitTimer);
-  state.roomWaitTimer = setTimeout(() => { if(state.room && !videoEl.paused && videoEl.readyState < 3){ if(!state.room.buffering) roomNoteStall(); roomSetBuffering(true); } }, 1200);
+  state.roomWaitTimer = setTimeout(() => { if(state.room && !videoEl.paused && videoEl.readyState < 3 && !nearEnd()){ if(!state.room.buffering) roomNoteStall(); roomSetBuffering(true); } }, 1200);
 });
 videoEl.addEventListener('playing', () => {
   clearTimeout(state.roomWaitTimer);

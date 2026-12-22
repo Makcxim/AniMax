@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import ssl
 import struct
@@ -15,6 +16,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -134,7 +136,7 @@ def default_data() -> dict:
 def load_data() -> dict:
     with _data_lock:
         if not os.path.exists(DATA_FILE):
-            return default_data()
+            return _data_from_backup()
         try:
             with open(DATA_FILE, "r", encoding="utf-8") as f:
                 d = json.load(f)
@@ -143,8 +145,21 @@ def load_data() -> dict:
                 if k not in d or not isinstance(d[k], type(v)):
                     d[k] = v
             return d
-        except Exception:
-            return default_data()
+        except ValueError:
+            # Файл повреждён: не начинать с пустого (следующая запись стёрла бы историю), а взять вчерашнюю копию.
+            # Другие ошибки (файл занят) - наверх: запрос не выполнится, но данные останутся целы
+            os.replace(DATA_FILE, f"{DATA_FILE}.broken-{int(time.time())}")
+            return _data_from_backup()
+
+
+def _data_from_backup() -> dict:
+    try:
+        with open(DATA_FILE + ".bak", "r", encoding="utf-8") as f:
+            d = {**default_data(), **json.load(f)}
+        shutil.copyfile(DATA_FILE + ".bak", DATA_FILE)
+        return d
+    except (OSError, ValueError):
+        return default_data()
 
 
 def save_data(data: dict) -> None:
@@ -155,6 +170,10 @@ def save_data(data: dict) -> None:
                 json.dump(data, f, ensure_ascii=False, indent=2)
                 f.flush()
                 os.fsync(f.fileno())
+            # Раз в сутки прежний файл остаётся копией
+            bak = DATA_FILE + ".bak"
+            if os.path.exists(DATA_FILE) and (not os.path.exists(bak) or time.time() - os.path.getmtime(bak) > 86400):
+                shutil.copyfile(DATA_FILE, bak)
             os.replace(tmp, DATA_FILE)
         except Exception:
             if os.path.exists(tmp):
@@ -521,14 +540,15 @@ def shiki_franchise(shiki_id: str) -> dict:
     return {"items": items}
 
 def shiki_anime_detail(shiki_id: str) -> dict:
-    url = f"{SHIKI_BASE}/api/animes/{urllib.parse.quote(str(shiki_id))}"
-    a, _, _ = fetch_json(url, headers={"User-Agent": "PersonalAnimeWeb/1.0"})
+    a = shiki_get(f"/api/animes/{urllib.parse.quote(str(shiki_id))}", 3600)
     img = (a.get("image") or {}).get("original") or ""
     if img.startswith("/"):
         img = SHIKI_BASE + img
     desc = a.get("description") or ""
     desc = re.sub(r"\[/?[^\]]+\]", "", desc).strip()
-    genres = [g.get("russian") or g.get("name") for g in (a.get("genres") or [])]
+    known = {"id": str(shiki_id)}
+    with_genres([known])
+    genres = known.get("genres") or [g.get("russian") or g.get("name") for g in (a.get("genres") or [])]
     aired = a.get("aired_on") or ""
     return {
         "id": str(a.get("id")),
@@ -540,6 +560,7 @@ def shiki_anime_detail(shiki_id: str) -> dict:
         "score": a.get("score") or "",
         "year": aired[:4] if aired else "",
         "episodes": a.get("episodes") or a.get("episodes_aired") or 0,
+        "episodes_total": a.get("episodes") or 0,
         "episodes_aired": a.get("episodes_aired") or 0,
         "status": a.get("status") or "",
         "kind": a.get("kind") or "",
@@ -548,14 +569,22 @@ def shiki_anime_detail(shiki_id: str) -> dict:
     }
 
 
-def shiki_user_list(nick: str) -> dict:
+def shiki_user_list(nick: str, fresh: bool = False) -> dict:
+    if fresh:
+        for path in [p for p in list(_shiki_cache) if "/anime_rates" in p]:
+            _shiki_cache.pop(path, None)
+    out = cached_feed("list:" + nick, 600, lambda: _user_list_build(nick), fresh)["data"]
+    return {**out, "genres_pending": with_genres(*out.values())}
+
+
+def _user_list_build(nick: str) -> dict:
     grouped = {"watching": [], "rewatching": [], "planned": [], "on_hold": [], "completed": [], "dropped": []}
     for r in shiki_rates(shiki_user(nick)["id"]):
         st = r.get("status") or "planned"
         card = shiki_card(r.get("anime") or {})
         grouped.setdefault(st, []).append({
             **card,
-            "score": r.get("score") or card["score"],
+            "my_score": r.get("score") or 0,
             "episodes_watched": r.get("episodes") or 0,
             "episodes_total": card["episodes"] or card["episodes_aired"],
             "aired_status": card["status"],
@@ -1304,6 +1333,152 @@ def watch_report(src: str, ok: bool) -> None:
         save_data(d)
 
 
+# --- Кэш лент: ответ сразу (из памяти или с диска), обновление в фоне ---
+
+CACHE_DIR = os.path.join(DATA_DIR, "cache")
+_feeds = {}  # ключ -> {"at": время сборки, "data": ...}
+_feeds_busy = set()
+_feeds_lock = threading.Lock()
+_feeds_build = {}  # ключ -> замок: одну и ту же ленту собирает один запрос, остальные ждут готовую
+
+
+def _feed_path(key: str) -> str:
+    return os.path.join(CACHE_DIR, hashlib.sha1(key.encode("utf-8")).hexdigest()[:20] + ".json.gz")
+
+
+def _feed_build(key: str, build) -> dict:
+    data = build()
+    hit = {"at": time.time(), "data": data}
+    _feeds[key] = hit
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    tmp = _feed_path(key) + f".{threading.get_ident()}.tmp"
+    with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=5) as f:
+        json.dump(hit, f, ensure_ascii=False)
+    os.replace(tmp, _feed_path(key))
+    # Страниц каталога может набраться много: в памяти последние 60, на диске - за две недели
+    for old in sorted(_feeds, key=lambda k: _feeds[k]["at"])[:-60]:
+        _feeds.pop(old, None)
+    for name in os.listdir(CACHE_DIR):
+        path = os.path.join(CACHE_DIR, name)
+        if time.time() - os.path.getmtime(path) > 14 * 86400:
+            os.unlink(path)
+    return hit
+
+
+def cached_feed(key: str, ttl: int, build, fresh: bool = False) -> dict:
+    """Готовая лента отдаётся сразу, даже устаревшая: свежая собирается в фоне и придёт к следующему запросу.
+    fresh - кнопка "Обновить": собрать сейчас."""
+    hit = _feeds.get(key)
+    if not hit and os.path.exists(_feed_path(key)):
+        try:
+            with gzip.open(_feed_path(key), "rt", encoding="utf-8") as f:
+                hit = _feeds[key] = json.load(f)
+        except Exception:
+            hit = None
+    if fresh or not hit:
+        with _feeds_lock:
+            lock = _feeds_build.setdefault(key, threading.Lock())
+        came = time.time()
+        with lock:
+            hit = _feeds.get(key)
+            return hit if hit and hit["at"] >= came else _feed_build(key, build)
+    if time.time() - hit["at"] > ttl:
+        with _feeds_lock:
+            start = key not in _feeds_busy
+            _feeds_busy.add(key)
+        if start:
+            def refresh():
+                try:
+                    _feed_build(key, build)
+                except Exception:
+                    pass  # Shikimori недоступен - остаётся прежняя лента
+                finally:
+                    _feeds_busy.discard(key)
+            threading.Thread(target=refresh, daemon=True).start()
+    return hit
+
+
+# --- Жанры и каталог (GraphQL Shikimori: в списках пользователей жанров нет) ---
+
+GENRES_FILE = os.path.join(DATA_DIR, "genres.json")
+_genres = {}  # id аниме -> названия жанров
+_genres_lock = threading.Lock()
+try:
+    with open(GENRES_FILE, "r", encoding="utf-8") as _f:
+        _genres.update(json.load(_f))
+except Exception:
+    pass
+
+
+def shiki_graphql(query: str) -> dict:
+    r = _requests.post(SHIKI_BASE + "/api/graphql", json={"query": query}, headers=SHIKI_UA, timeout=25)
+    r.raise_for_status()
+    d = r.json()
+    if d.get("errors"):
+        raise RuntimeError("Shikimori: " + str(d["errors"][0].get("message"))[:200])
+    return d["data"]
+
+
+def _genres_fill(ids: list) -> None:
+    if not _genres_lock.acquire(blocking=False):
+        return
+    try:
+        for i in range(0, len(ids), 50):
+            chunk = ids[i:i + 50]
+            rows = shiki_graphql('{animes(ids:"%s",limit:50){id genres{russian}}}' % ",".join(chunk))["animes"]
+            got = {str(a["id"]): [g["russian"] for g in a.get("genres") or [] if g["russian"] != "Удостоено наград"] for a in rows}
+            _genres.update({x: got.get(x, []) for x in chunk})
+            time.sleep(0.7)  # у Shikimori предел 90 запросов в минуту
+    except Exception:
+        pass  # остальные доберём при следующем запросе
+    finally:
+        try:
+            tmp = GENRES_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(_genres, f, ensure_ascii=False)
+            os.replace(tmp, GENRES_FILE)
+        finally:
+            _genres_lock.release()
+
+
+def with_genres(*lists) -> bool:
+    """Дописывает карточкам жанры; неизвестные запрашивает в фоне и возвращает True - ответ ещё неполный."""
+    missing = []
+    for items in lists:
+        for c in items:
+            g = _genres.get(str(c.get("id")))
+            if g is None:
+                if str(c.get("id")).isdigit():
+                    missing.append(str(c["id"]))
+            else:
+                c["genres"] = g
+    if missing:
+        threading.Thread(target=_genres_fill, args=(list(dict.fromkeys(missing)),), daemon=True).start()
+    return bool(missing)
+
+
+def genre_list() -> list:
+    # Идолы, питомцы и прочие редкие темы остаются: фронт показывает жанры первыми, темы - под "ещё"
+    rows = shiki_graphql("{genres(entryType: Anime){id russian kind}}")["genres"]
+    return [g for g in rows if g["russian"] not in ("Хентай", "Эротика", "Яой", "Юри", "Удостоено наград")]
+
+
+def catalog(genres: str, status: str, kind: str, order: str, page: int) -> dict:
+    args = [f"page:{page}", "limit:40", "censored:true", f"order:{order}"]
+    for name, value in (("genre", genres), ("status", status), ("kind", kind)):
+        if value:
+            args.append(f'{name}:"{value}"')
+    rows = shiki_graphql("{animes(%s){id name russian score airedOn{year} kind status episodes episodesAired "
+                         "poster{mainUrl} genres{russian}}}" % ",".join(args))["animes"]
+    items = [{"id": str(a["id"]), "russian": a.get("russian") or a.get("name") or "", "name": a.get("name") or "",
+              "poster": (a.get("poster") or {}).get("mainUrl") or "", "score": a.get("score") or "",
+              "year": str((a.get("airedOn") or {}).get("year") or ""), "kind": a.get("kind") or "",
+              "status": a.get("status") or "", "episodes": a.get("episodes") or 0,
+              "episodes_aired": a.get("episodesAired") or 0,
+              "genres": [g["russian"] for g in a.get("genres") or []]} for a in rows]
+    return {"items": items, "more": len(rows) == 40}
+
+
 # --- Главная и друзья с Shikimori ---
 
 _shiki_cache = {}
@@ -1315,6 +1490,8 @@ def shiki_get(path: str, ttl: int = 600):
     if hit and hit[1] > time.time():
         return hit[0]
     data, _, _ = fetch_json(SHIKI_BASE + path, headers=SHIKI_UA)
+    for old in [k for k, v in list(_shiki_cache.items()) if v[1] < time.time()]:
+        _shiki_cache.pop(old, None)
     _shiki_cache[path] = (data, time.time() + ttl)
     return data
 
@@ -1350,11 +1527,21 @@ def current_season() -> str:
     return f"{names[t.tm_mon - 1]}_{t.tm_year}"
 
 
-def home_feed() -> dict:
+def home_feed(fresh: bool = False) -> dict:
     d = load_data()
     cont = sorted(d.get("history", {}).values(), key=lambda x: -x.get("updated", 0))[:20]
-    out = {"continue": cont, "awaited": [], "watching": [], "ongoing": [], "latest": []}
     nick = (d.get("settings") or {}).get("shikimori_nick") or DEFAULT_NICK
+    try:
+        out = dict(cached_feed("home:" + nick, 600, lambda: _home_build(nick), fresh)["data"])
+    except Exception:
+        # Shikimori не отвечает или ник с опечаткой - "Продолжить" от него не зависит
+        out = {"awaited": [], "watching": [], "ongoing": [], "latest": []}
+    pending = with_genres(cont, out["awaited"], out["watching"], out["ongoing"], out["latest"])
+    return {**out, "continue": cont, "genres_pending": pending}
+
+
+def _home_build(nick: str) -> dict:
+    out = {"awaited": [], "watching": [], "ongoing": [], "latest": []}
     try:
         for r in shiki_rates(shiki_user(nick)["id"]):
             card = shiki_card(r.get("anime") or {})
@@ -1372,7 +1559,8 @@ def home_feed() -> dict:
         out["latest"] = latest
         out["ongoing"] = [c for c in ongoing if c["id"] not in ids]
     except Exception:
-        pass
+        if not out["awaited"] and not out["watching"]:
+            raise  # Shikimori не ответил совсем - пустую ленту не запоминаем
     return out
 
 
@@ -1385,9 +1573,21 @@ def social_settings(d: dict) -> dict:
     return st
 
 
-def social_feed() -> dict:
+def social_feed(fresh: bool = False) -> dict:
     d = load_data()
     st = social_settings(d)
+    key = "social:" + json.dumps([st["shikimori_nick"], st["friends_manual"], sorted(st["friends_hidden"]),
+                                  st["use_shiki_friends"]], ensure_ascii=False)
+    if fresh:
+        for path in [p for p in list(_shiki_cache) if "/anime_rates" in p or "/friends" in p]:
+            _shiki_cache.pop(path, None)
+    hit = cached_feed(key, 600, lambda: _social_build(st), fresh)
+    out = {**hit["data"], "settings": st, "at": hit["at"]}
+    out["genres_pending"] = with_genres(out["items"])
+    return out
+
+
+def _social_build(st: dict) -> dict:
     if not (st["shikimori_nick"] or DEFAULT_NICK):
         return {"users": [], "items": [], "settings": st, "error": "Укажи свой ник Shikimori в настройках"}
     me = shiki_user(st["shikimori_nick"] or DEFAULT_NICK)
@@ -1408,8 +1608,11 @@ def social_feed() -> dict:
         known.add(u["nickname"].lower())
         users.append({"nick": u["nickname"], "avatar": u.get("avatar") or "", "me": False, "from": "manual", "id": u["id"]})
     items = {}
-    for u in users:
-        for r in shiki_rates(u["id"]):
+    # Списки всех участников грузятся одновременно: по очереди выходило около секунды на каждого
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        rates = list(pool.map(lambda u: shiki_rates(u["id"]), users))
+    for u, rows in zip(users, rates):
+        for r in rows:
             a = r.get("anime") or {}
             item = items.setdefault(str(a.get("id")), {**shiki_card(a), "rates": {}})
             item["rates"][u["nick"]] = {"status": r.get("status"), "episodes": r.get("episodes") or 0, "score": r.get("score") or 0}
@@ -1614,7 +1817,8 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
         for q in room["subs"]:
             q.append(out)
         room["cond"].notify_all()
-    if kind not in ("buffer", "join", "leave", "tick", "hb") or now - _rooms_saved_at > 10:
+    # Ожидание загрузки (buffer) тоже пишется: иначе после перезапуска сервера оно засчитается как просмотр
+    if kind not in ("join", "leave", "tick", "hb") or now - _rooms_saved_at > 10:
         rooms_save()
     return out
 
@@ -1721,9 +1925,17 @@ class AnimeHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         return
 
+    def _pack(self, body: bytes) -> tuple:
+        if len(body) < 1400 or "gzip" not in (self.headers.get("Accept-Encoding") or ""):
+            return body, False
+        return gzip.compress(body, 5), True
+
     def _send_json(self, obj, status=200, extra_headers=None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        body, packed = self._pack(body)
         self.send_response(status)
+        if packed:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -1779,6 +1991,14 @@ class AnimeHandler(BaseHTTPRequestHandler):
         rel = self._strip_prefix(parsed.path)
         qs = urllib.parse.parse_qs(parsed.query)
 
+        if PREFIX and parsed.path == PREFIX:
+            # Без косой черты в конце относительные ссылки страницы (плеер, иконка) ведут мимо
+            self.send_response(302)
+            self.send_header("Location", PREFIX + "/" + ("?" + parsed.query if parsed.query else ""))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
         if rel in ("/", "/index.html"):
             if not os.path.exists(INDEX_FILE):
                 self._send_json({"error": "index.html not found"}, 404)
@@ -1789,9 +2009,25 @@ class AnimeHandler(BaseHTTPRequestHandler):
                       "exits": [{"id": u["id"], "label": u.get("label") or u["id"]} for u in UPSTREAMS]}
             body = body.replace(b"<!--ANIMAX_CONFIG-->", (
                 "<script>window.ANIMAX = " + json.dumps(client, ensure_ascii=False) + ";</script>").encode("utf-8"))
+            body, packed = self._pack(body)
             self.send_response(200)
+            if packed:
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if rel == "/hls.min.js":
+            with open(os.path.join(os.path.dirname(INDEX_FILE), "hls.min.js"), "rb") as f:
+                body, packed = self._pack(f.read())
+            self.send_response(200)
+            if packed:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Type", "text/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "max-age=604800")
             self.end_headers()
             self.wfile.write(body)
             return
@@ -1934,7 +2170,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
             if not nick:
                 self._send_json({"error": "nick required"}, 400)
                 return
-            self._send_json(shiki_user_list(nick))
+            self._send_json(shiki_user_list(nick, bool(qs.get("fresh"))))
             return
 
         if rel == "/api/sources/kodik":
@@ -1944,11 +2180,30 @@ class AnimeHandler(BaseHTTPRequestHandler):
             return
 
         if rel == "/api/home":
-            self._send_json(home_feed())
+            self._send_json(home_feed(bool(qs.get("fresh"))))
             return
 
         if rel == "/api/social":
-            self._send_json(social_feed())
+            self._send_json(social_feed(bool(qs.get("fresh"))))
+            return
+
+        if rel == "/api/genres":
+            self._send_json({"items": cached_feed("genres", 7 * 86400, genre_list)["data"]})
+            return
+
+        if rel == "/api/catalog":
+            # Значения уходят в текст запроса к Shikimori - только из известных наборов
+            genres = ",".join(x for x in (qs.get("genre") or [""])[0].split(",") if x.isdecimal())[:80]
+            status = (qs.get("status") or [""])[0]
+            kind = (qs.get("kind") or [""])[0]
+            order = (qs.get("order") or ["popularity"])[0]
+            status = status if status in ("ongoing", "released", "anons") else ""
+            kind = kind if kind in ("tv", "movie", "ova", "ona", "special") else ""
+            order = order if order in ("popularity", "ranked", "aired_on", "name") else "popularity"
+            page = (qs.get("page") or ["1"])[0]
+            page = min(50, max(1, int(page))) if page.isdecimal() else 1
+            key = f"catalog:{genres}:{status}:{kind}:{order}:{page}"
+            self._send_json(cached_feed(key, 6 * 3600, lambda: catalog(genres, status, kind, order, page))["data"])
             return
 
         if rel == "/api/watch/sources":
@@ -2083,12 +2338,19 @@ class AnimeHandler(BaseHTTPRequestHandler):
                 "time": float(body.get("time") or 0),
                 "duration": float(body.get("duration") or 0),
                 "source": body.get("source") or "",
+                "episodes": body.get("episodes") if isinstance(body.get("episodes"), int) else 0,
                 "updated": int(time.time()),
             }
             if body.get("mark_watched"):
                 wl = set(d["watched"].get(aid) or [])
                 wl.add(str(body.get("ep")))
                 d["watched"][aid] = sorted(wl, key=lambda x: float(x) if x.replace(".", "", 1).isdigit() else 0)
+            save_data(d)
+            self._send_json({"ok": True})
+            return
+
+        if rel == "/api/data/history/remove":
+            d["history"].pop(str(body.get("id") or ""), None)
             save_data(d)
             self._send_json({"ok": True})
             return

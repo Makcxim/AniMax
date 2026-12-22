@@ -69,9 +69,15 @@ function bootScript(name, o) {
   window.__posts={}; window.__postLog=[]; window.__toasts=[];
   const F=window.fetch; window.fetch=function(u,op){ try{ if(op&&op.method==='POST'&&/\\/room\\/[^/]+\\/event/.test(String(u))){
     let ty='?'; try{ ty=JSON.parse(op.body).type }catch(e){} window.__posts[ty]=(window.__posts[ty]||0)+1;
-    window.__postLog.push([Date.now(),ty]); } }catch(e){} return F.apply(this,arguments) };
+    window.__postLog.push([Date.now(),ty]); } }catch(e){}
+    // MEDIA - локальный источник (tests/media.mjs) вместо настоящих
+    const M=${JSON.stringify(process.env.MEDIA || '')}, w=M&&/\\/api(\\/watch\\/(sources|source|stream)\\b.*)$/.exec(String(u));
+    if(w) return F.call(this, M+w[1], {credentials:'omit'});
+    return F.apply(this,arguments) };
   new MutationObserver(rs=>{ for(const r of rs){ if(r.target&&r.target.id==='toast'&&r.target.textContent)
     window.__toasts.push([Date.now(),r.target.textContent]); } }).observe(document,{subtree:true,childList:true,characterData:true});
+  // Размытие без видеокарты считает процессор
+  document.addEventListener('DOMContentLoaded',()=>{ const st=document.createElement('style'); st.textContent='*{backdrop-filter:none!important}'; document.head.appendChild(st); });
   document.addEventListener('canplay',()=>{ window.__canplayAt=window.__canplayAt||Date.now() },true);
   (function inst(){
     try{ if(typeof videoEl==='undefined'||typeof state==='undefined'||typeof startStreamPlayback!=='function'
@@ -126,6 +132,8 @@ async function open(name, url, o = {}) {
   await X.cmd('Network.enable');
   // Вкладка видимая и в фокусе, как у живого зрителя: иначе браузер сам ставит фоновое видео на паузу
   await X.cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
+  // Небольшое окно: в фоновом браузере картинку рисует процессор, и десяток больших вкладок его занимает целиком
+  await X.cmd('Emulation.setDeviceMetricsOverride', { width: 800, height: 500, deviceScaleFactor: 1, mobile: false });
   await X.cmd('Page.addScriptToEvaluateOnNewDocument', { source: bootScript(name, o) });
   if (o.blocked) await block(X, o.blocked);
   await X.cmd('Page.navigate', { url });
@@ -219,7 +227,8 @@ function pauseRuns(s, minMs = 250) {
   const l = runs.filter((x) => x >= minMs);
   return { n: l.length, longest: l.length ? Math.max(...l) : 0, total: l.reduce((a, b) => a + b, 0), open: st !== null };
 }
-const rollbacks = (s, thr = 1.5) => { let n = 0; for (let i = 1; i < s.length; i++) if (s[i][2] - s[i - 1][2] < -thr) n++; return n; };
+// Ноль на доли секунды при перезапуске потока (смена качества) - не откат
+const rollbacks = (all, thr = 1.5) => { const s = all.filter((r) => r[2] > 0); let n = 0; for (let i = 1; i < s.length; i++) if (s[i][2] - s[i - 1][2] < -thr) n++; return n; };
 const reloads = (X) => X.ev('__inst.reload');
 const rate = (X) => X.ev('videoEl.playbackRate');
 const V = (info, checks) => { const bad = checks.filter((c) => !c[1]).map((c) => c[0]); return { pass: bad.length === 0, info: info + (bad.length ? ` | не так: ${bad.join('; ')}` : '') }; };
@@ -543,7 +552,7 @@ def(32, 'блок /watch/stream у B при входе', async () => {
 def(33, 'блок фрагментов HLS у B на 5 с', async () => {
   const sc = await scene(['B', 'C']); const { A, B, C } = sc; const t0 = Date.now();
   const r0 = Number(await reloads(B));
-  await block(B, ['*/api/proxy*']); await A.ev('state.userActAt = Date.now(); videoEl.currentTime += 300; 1'); await sleep(5000); await unblock(B);
+  await block(B, ['*/api/proxy*', '*.ts']); await A.ev('state.userActAt = Date.now(); videoEl.currentTime += 300; 1'); await sleep(5000); await unblock(B);
   const conv = await convergeTime([A, B, C], 1.5, 40); const rl = Number(await reloads(B)) - r0;
   const ps = await postsOf([B], t0 + 500, 'seek');
   return V(`сошлись за ${conv === null ? 'нет' : fx(conv, 1) + ' с'}; перезапусков потока у B ${rl}; POST seek от B ${ps.n}`, [['B вернулся в синхрон', conv !== null], ['нет seek от B в комнату', ps.n === 0]]);
@@ -612,7 +621,7 @@ def(42, 'A меняет серию', async () => {
 def(43, 'A меняет озвучку', async () => {
   const sc = await scene(['B', 'C']); const { A, B, C } = sc;
   const before = (await sameEp([A]))[0]; const pos0 = Number(await A.ev('videoEl.currentTime')); const t0 = Date.now();
-  const pick = await A.ev(`(()=>{ const cur=(state.autoVoiceTitle||'').toLowerCase(); const v=getAvailableVoices().find(x=>x.type==='voice'&&x.title.toLowerCase()!==cur); if(!v) return ''; selectVoice(v.key,v.title); return v.title })()`);
+  const pick = await A.ev(`(()=>{ const cur=(state.autoVoiceTitle||'').toLowerCase(); const v=getAvailableVoices().find(x=>x.type==='voice'&&x.title.toLowerCase()!==cur&&!/crunchyroll/i.test(x.title)); if(!v) return ''; selectVoice(v.key,v.title); return v.title })()`);
   if (!pick || String(pick).startsWith('ERR')) return SKIP('нет второй озвучки у аниме 52991 серии 5');
   await sleep(4000); await Promise.all(sc.all().map((X) => waitFor(X, `!videoEl.paused && videoEl.readyState>=3`, 90000)));
   await sleep(10000);
@@ -978,6 +987,63 @@ def(96, 'друг молчит (свёрнутая вкладка): A не пе�
   const rj = Number(await A.ev('window.__rj')), a = await exits(A, t0), p = pauseRuns(await samples(A, t0));
   return V(`за 40 с тишины: переподключений A ${rj}; "вышел" ${a.out}; пауза A ${sec(p.total)} с`,
     [['A не переподключался', rj === 0], ['нет "вышел"', a.out === 0], ['A не ждал', p.total < 1500]]);
+}, { t: 150000 });
+def(101, 'ведущий меняется в момент конца серии: следующая всё равно включается', async () => {
+  const sc = await scene(['B']); const { A, B } = sc;
+  // В момент конца никто не считает себя ведущим 2 с - раньше комната так и оставалась на последнем кадре
+  for (const X of [A, B]) await X.ev(`roomIsLeader = ((f) => () => { if (!videoEl.ended) return f(); window.__e = window.__e || Date.now(); return Date.now() - window.__e > 2000 && f(); })(roomIsLeader); 1`);
+  await A.ev('state.userActAt = Date.now(); videoEl.currentTime = videoEl.duration - 12; 1');
+  const end = await waitFor(A, 'videoEl.ended', 45000), t0 = Date.now(); const ok = await waitFor(A, `state.curEp === '6' && videoEl.readyState >= 3 && !videoEl.paused`, 30000);
+  const t = (Date.now() - t0) / 1000; await sleep(3000); const eps = await Promise.all([A, B].map((X) => X.ev('state.curEp'))), d = await delta([A, B]);
+  return V(`серия кончилась ${end}; следующая через ${fx(t, 1)} с; серии ${eps.join('/')}; Δ ${fx(d.d)} с`, [['перешли', ok], ['одна серия', eps.every((x) => x === '6')], ['Δ<1.5', d.d < 1.5]]);
+}, { t: 170000 });
+
+// --- Плеер и страница ---
+const page = async () => { const A = await open('A', BASE, {}); await waitFor(A, `typeof openAnime==='function' && !!state.me && !!state.data && !!state.home`, 30000); return A; };
+const openEp = async (A, id, ep) => { await A.ev(`openAnime('${id}','${ep}'); 1`); return waitFor(A, `videoEl.readyState >= 3 && String(state.anime?.id)==='${id}' && state.streamEp==='${ep}'`, 40000); };
+def(97, 'медленный интернет у троих: качество снижается, расхождения нет', async () => {
+  const sc = await scene(['B', 'C'], { settle: 1000 }); const { A, B, C } = sc;
+  for (const X of sc.all()) await net(X, { down: 250000 });
+  const t0 = Date.now(); await A.ev('state.userActAt = Date.now(); videoEl.currentTime += 300; 1');
+  let bad = 0, n = 0, max = 0; while (Date.now() - t0 < 45000) { const d = await delta([A, B, C]); n++; if (d.d > 1.5 && Date.now() - t0 > 1500) bad++; if (Date.now() - t0 > 1500) max = Math.max(max, d.d); await sleep(1000); }
+  const q = []; for (const X of sc.all()) q.push(await X.ev('getSelectedStream().quality')); const d = await delta([A, B, C]);
+  return V(`секунд с Δ>1.5: ${bad} из ${n}, макс ${fx(max)}; в конце Δ ${fx(d.d)}, играют ${d.playing}, качество ${q.join('/')}`, [['Δ>1.5 не дольше 3 с', bad <= 3], ['Δ в конце<1.5', d.d < 1.5]]);
+}, { t: 170000 });
+def(98, 'предзагрузка следующей серии', async () => {
+  const A = await page(); const ok = await openEp(A, '52991', '5');
+  await A.ev('state.userActAt=Date.now(); videoEl.play(); videoEl.currentTime = videoEl.duration - 200; 1');
+  const got = await waitFor(A, 'segCache.size >= 2', 45000); const segs = await A.ev('segCache.size');
+  const mb = await A.ev('+([...segCache.values()].reduce((a,b)=>a+b.byteLength,0)/1048576).toFixed(1)');
+  await A.ev(`window.__t0=0; videoEl.addEventListener('playing',()=>{ if(!window.__t1 && state.curEp==='6') window.__t1=Date.now() }); window.__t0=Date.now(); stepEpisode(1); 1`);
+  await waitFor(A, '!!window.__t1', 20000); const warm = Number(await A.ev('window.__t1-window.__t0')), left = await A.ev('segCache.size');
+  await A.ev(`localStorage.setItem('anime_preload','0'); segCache.clear(); streamPrefetch.clear(); window.__t1=0; videoEl.addEventListener('playing',()=>{ if(!window.__t2 && state.curEp==='9') window.__t2=Date.now() }); window.__t0=Date.now(); playEpisode('9'); 1`);
+  await waitFor(A, '!!window.__t2', 30000); const cold = Number(await A.ev('window.__t2-window.__t0'));
+  return V(`серия открылась ${ok}; заранее ${segs} кусков, ${mb} МБ; старт следующей ${warm} мс, без предзагрузки ${cold} мс; осталось в кэше ${left}`, [['кусков >= 2', segs >= 2], ['взяты из кэша', left < segs], ['быстрее', warm < cold]]);
+}, { t: 170000 });
+def(99, 'медленный интернет: качество снижается само, позиция та же', async () => {
+  const A = await page(); await openEp(A, '52991', '5'); const q0 = await A.ev('getSelectedStream().quality');
+  await A.ev('videoEl.play(); 1'); await net(A, { down: 130000 }); await A.ev('videoEl.currentTime = 600; 1');
+  const ok = await waitFor(A, `getSelectedStream().quality !== '${q0}'`, 75000); const q1 = await A.ev('getSelectedStream().quality'), t1 = await A.ev('videoEl.currentTime || state.pendingSeek');
+  return V(`${q0} -> ${q1}, место ${fx(t1, 0)} с`, [['снизилось', ok], ['место сохранилось', t1 >= 595 && t1 < 660], ['выбор пользователя прежний', (await A.ev(`localStorage.getItem('anime_def_quality')`)) !== q1]]);
+}, { t: 150000 });
+def(100, 'источник, раскладка, кнопки, Продолжить', async () => {
+  const A = await page(); await openEp(A, '52991', '5'); const c = [];
+  await A.ev('videoEl.play(); videoEl.currentTime = 400; 1'); await waitFor(A, 'videoEl.readyState>=3 && !videoEl.seeking', 15000); await sleep(2500);
+  await A.ev(`pickSource('anilibria'); 1`); await waitFor(A, `state.streamEp==='5' && videoEl.readyState>=3 && videoEl.currentTime>300`, 20000); const t = Number(await A.ev('videoEl.currentTime'));
+  c.push(['смена источника с того же места (' + fx(t, 0) + ')', t > 399 && t < 415]);
+  const key = (k, code, o = '') => A.ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'${k}',code:'${code}',bubbles:true,cancelable:true${o}})); 1`);
+  await A.ev('videoEl.pause(); 1'); await sleep(300); await key('л', 'KeyK'); await sleep(500); c.push(['K в русской раскладке', !(await A.ev('videoEl.paused'))]);
+  const t1 = Number(await A.ev('videoEl.currentTime')); await key('s', 'KeyS', ',ctrlKey:true'); await sleep(400); c.push(['Ctrl+S не мотает', Number(await A.ev('videoEl.currentTime')) - t1 < 5]);
+  await key('?', 'Slash', ',shiftKey:true'); c.push(['? открывает подсказки', !(await A.ev(`document.getElementById('helpModal').classList.contains('hidden')`))]);
+  await key('Escape', 'Escape'); c.push(['Esc закрывает', await A.ev(`document.getElementById('helpModal').classList.contains('hidden')`)]);
+  c.push(['источники ответили все', Number(await A.ev(`Object.values(state.sourceData).filter(d=>d.loading).length`)) === 0]);
+  await A.ev(`showTab('home'); 1`); await sleep(1200); c.push(['есть в Продолжить', await A.ev(`continueItems().some(h=>String(h.id)==='52991')`)]);
+  await A.ev(`document.querySelector('#row-continue .card-rm').click(); 1`); await sleep(1200);
+  c.push(['убирается крестиком', !(await A.ev(`(async()=>Object.keys((await apiFetch('/data')).history).includes('52991'))()`)) && !(await A.ev(`!!document.querySelector('#row-continue')`))]);
+  await A.ev(`state.data.watched['777']=['3']; state.data.history['777']={id:'777',title:'x',ep:'3',time:1400,duration:1440,episodes:12,updated:1}; state.data.watched['778']=['12']; state.data.history['778']={id:'778',title:'y',ep:'12',time:1400,duration:1440,episodes:12,updated:2}; 1`);
+  c.push(['после 3-й предлагает 4-ю, досмотренное скрыто', (await A.ev(`JSON.stringify(continueItems().map(h=>[h.id,h.ep]))`)) === '[["777","4"]]']);
+  c.push(['рейтинг', (await A.ev(`[formatScore('6.7300000001'),formatScore(8.06),formatScore('8.00'),formatScore(0)].join('|')`)) === '6.73|8.06|8|']);
+  return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
 }, { t: 150000 });
 
 // ---------- запуск ----------
