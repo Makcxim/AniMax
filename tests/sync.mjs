@@ -234,7 +234,7 @@ async function scene(withNames = ['B'], o = {}) {
   if (!await waitFor(A, `typeof openAnime==='function' && !!state.me && !!state.data`, 60000)) throw new Error('A: страница не загрузилась');
   await A.ev(`openAnime('${ANIME}','${EP}'); 1`);
   if (!await waitFor(A, `videoEl.readyState >= 3`, 90000)) throw new Error('A: видео не загрузилось за 90 с');
-  await A.ev(`videoEl.currentTime = 300; videoEl.play(); 1`);
+  await A.ev(`state.userActAt = Date.now(); videoEl.currentTime = 300; videoEl.play(); 1`);
   await sleep(2000);
   await A.ev(`navigator.clipboard.writeText = async () => {}; roomButton(); 1`);
   if (!await waitFor(A, `!!(state.room && state.room.id)`, 20000)) throw new Error('A: комната не создалась');
@@ -261,17 +261,19 @@ def(1, 'вход B посреди серии', async () => {
   const t0 = Date.now(); const B = await sc.join('B', { noWait: true });
   if (!await waitFor(B, `!!state.room && videoEl.readyState>=3`, 90000)) throw new Error('B не загрузился');
   const tc = Number(await B.ev('window.__canplayAt||0')) || Date.now(); const load = tc - t0;
+  // Комната ждёт не canplay, а запас буфера 5 с у B (roomReadyEnough), пауза остальных меряется от него
+  await waitFor(B, `roomReadyEnough()`, 30000); const ready = Date.now() - t0;
   await sleep(Math.max(0, tc + 5000 - Date.now()));
   const d = await delta([A, B, C]);
   const pa = pauseRuns(await samples(A, t0)), pc = pauseRuns(await samples(C, t0));
-  return V(`Δ ${fx(d.d)} с через 5 с после canplay B; загрузка B ${sec(load)} с; пауза A ${sec(pa.longest)} с, C ${sec(pc.longest)} с`,
-    [['Δ<1', d.d < 1], ['пауза A<=загрузка+1', pa.longest <= load + 1000], ['пауза C<=загрузка+1', pc.longest <= load + 1000]]);
+  return V(`Δ ${fx(d.d)} с через 5 с после canplay B; загрузка B ${sec(load)} с, запас 5 с к ${sec(ready)} с; пауза A ${sec(pa.longest)} с, C ${sec(pc.longest)} с`,
+    [['Δ<1', d.d < 1], ['пауза A<=готовность B+1', pa.longest <= ready + 1000], ['пауза C<=готовность B+1', pc.longest <= ready + 1000]]);
 });
 def(2, 'вход B в опенинге с автопропуском у B', async () => {
   const OP = [{ type: 'op', start: 100, end: 190 }];
   const sc = await scene(['C'], { A: {}, C: {} }); const { A, C } = sc;
   await setSkips(A, OP, false); await setSkips(C, OP, false);
-  await A.ev('videoEl.currentTime = 120; 1'); await sleep(5000);
+  await A.ev('state.userActAt = Date.now(); videoEl.currentTime = 120; 1'); await sleep(5000);
   const t0 = Date.now();
   const B = await sc.join('B', { autoSkip: true, skips: OP });
   await sleep(8000);
@@ -283,7 +285,9 @@ def(2, 'вход B в опенинге с автопропуском у B', asyn
 });
 def(3, 'хозяин входит в аниме с историей', async () => {
   const sc = await scene([], { settle: 1000 }); const { A } = sc;
-  await A.ev('videoEl.currentTime = 400; 1'); await sleep(1500);
+  await A.ev('state.userActAt = Date.now(); videoEl.currentTime = 400; 1'); await sleep(1500);
+  // Пока кусок на 400 с грузится, плеер стоит сам (ждёт запас), и pause() ничего не меняет - ждём, пока заиграет
+  await waitFor(A, `!videoEl.paused && videoEl.readyState >= 3`, 30000);
   await A.ev('videoEl.pause(); 1'); await sleep(2500);
   await A.ev(`apiFetch('/data/progress',{method:'POST',body:JSON.stringify({id:'${ANIME}',title:'t',poster:'',ep:'${EP}',time:50,duration:1440,source:'x',mark_watched:false})}).then(()=>1)`);
   const idA = await A.ev('roomMemberId()'), link = sc.link;
@@ -344,7 +348,8 @@ def(8, 'хозяин закрыл вкладку и вернулся', async () 
       ['A вернулся', r.ok], ['ведущий снова A', r.leaders2.every((x) => x === r.idA)], ['один tick после возврата', r.tk2.length === 1 && r.tk2[0] === 'A']]);
 }, { t: 220000 });
 def(11, '?room= несуществующий', async () => {
-  const X = await open('A', BASE + '?room=zzzzzzzz', {});
+  // Каждый раз новый id: комнату, пересозданную прошлым прогоном, сервер хранит 6 ч
+  const X = await open('A', BASE + '?room=zz' + Date.now().toString(36), {});
   await sleep(10000);
   const r = await J(X, `({toasts: __toasts.map(e=>e[1]), spinnerHidden: document.getElementById('cpSpinner').classList.contains('hidden'), data: !!state.data, bar: document.getElementById('roomBar').innerText.replace(/\\s+/g,' ')})`);
   return V(`тосты: ${r.toasts.join(' / ') || '-'}; полоса: ${r.bar || '-'}; спиннер скрыт: ${r.spinnerHidden}`,
@@ -375,7 +380,7 @@ def(15, 'перемотка A на 5 мин вне буфера при 1 Мби�
   for (const X of sc.all()) await net(X, { down: 125000 });
   await sleep(2000);
   const t0 = Date.now(); const target = Number(await A.ev('videoEl.currentTime')) + 300;
-  await A.ev(`videoEl.currentTime = ${target}; 1`);
+  await A.ev(`state.userActAt = Date.now(); videoEl.currentTime = ${target}; 1`);
   await sleep(15000); const d = await delta([A, B, C]);
   const rb = [];
   for (const X of sc.all()) rb.push(rollbacks(await samples(X, t0 + 1500), 5));
@@ -385,13 +390,13 @@ def(15, 'перемотка A на 5 мин вне буфера при 1 Мби�
 }, { t: 150000 });
 def(16, 'перемотка в буфер', async () => {
   const sc = await scene(['B', 'C']); const { A, B, C } = sc;
-  await A.ev('videoEl.currentTime += 20; 1'); await sleep(3000); const d = await delta([A, B, C]);
+  await A.ev('state.userActAt = Date.now(); videoEl.currentTime += 20; 1'); await sleep(3000); const d = await delta([A, B, C]);
   return V(`Δ через 3 с ${fx(d.d)} с`, [['Δ<1', d.d < 1]]);
 });
 def(17, 'перемотка назад в начало', async () => {
   const sc = await scene(['B', 'C']); const { A, B, C } = sc; const r0 = [];
   for (const X of sc.all()) r0.push(Number(await reloads(X)));
-  await A.ev('videoEl.currentTime = 0; 1'); await sleep(3000); const d = await delta([A, B, C]);
+  await A.ev('state.userActAt = Date.now(); videoEl.currentTime = 0; 1'); await sleep(3000); const d = await delta([A, B, C]);
   const r1 = []; for (const X of sc.all()) r1.push(Number(await reloads(X)));
   const rl = r1.map((x, i) => x - r0[i]);
   return V(`Δ через 3 с ${fx(d.d)} с; перезагрузок потока ${rl.join('/')}; позиции ${d.pos.map((p) => fx(p, 1)).join('/')}`,
@@ -410,7 +415,7 @@ def(18, '10 быстрых перемоток стрелками у A', async ()
 });
 def(19, 'пауза + далёкая перемотка + play у B', async () => {
   const sc = await scene(['B', 'C']); const { A, B, C } = sc;
-  await B.ev('videoEl.pause(); 1'); await sleep(600); await B.ev('videoEl.currentTime += 120; 1'); await sleep(600); await B.ev('videoEl.play(); 1');
+  await B.ev('videoEl.pause(); 1'); await sleep(600); await B.ev('state.userActAt = Date.now(); videoEl.currentTime += 120; 1'); await sleep(600); await B.ev('videoEl.play(); 1');
   await sleep(10000); const d = await delta([A, B, C]);
   return V(`Δ через 10 с ${fx(d.d)} с; играют: ${d.playing}`, [['Δ<1.5', d.d < 1.5], ['все играют', d.playing]]);
 });
@@ -425,7 +430,9 @@ def(20, 'скорость 1.5x у B и возврат 1x у A', async () => {
 });
 def(22, 'автоплей запрещён: без звука, звук после клика', async () => {
   const sc = await scene(['B'], { B: { unmuted: true, noWait: true } }); const { B } = sc;
-  await waitFor(B, `!!state.room && videoEl.readyState>=3`, 90000); await sleep(5000);
+  await waitFor(B, `!!state.room && videoEl.readyState>=3`, 90000);
+  // Комната пускает B, когда у него набран запас 5 с: ждём старта, а не фиксированные 5 с
+  await waitFor(B, `!videoEl.paused`, 20000); await sleep(1000);
   const s0 = await J(B, `({muted: videoEl.muted, paused: videoEl.paused, auto: !!state.autoMuted})`);
   if (!s0.muted && !s0.paused) return SKIP('браузер разрешает автоплей со звуком (политика автоплея не включена) - условие кейса не воспроизводится');
   await B.cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: 200, y: 200, button: 'left', clickCount: 1 });
@@ -437,7 +444,7 @@ def(22, 'автоплей запрещён: без звука, звук посл
 });
 def(23, 'клик по шкале одновременно у A и B', async () => {
   const sc = await scene(['B', 'C']); const { A, B, C } = sc; const t0 = Date.now();
-  await Promise.all([A.ev('videoEl.currentTime = 500; 1'), B.ev('videoEl.currentTime = 700; 1')]);
+  await Promise.all([A.ev('state.userActAt = Date.now(); videoEl.currentTime = 500; 1'), B.ev('state.userActAt = Date.now(); videoEl.currentTime = 700; 1')]);
   await sleep(10000); const d = await delta([A, B, C]); const ps = await postsOf(sc.all(), t0, 'seek');
   return V(`Δ через 10 с ${fx(d.d)} с, позиции ${d.pos.map((p) => fx(p, 0)).join('/')}; POST seek ${ps.n}`,
     [['итог одинаков (Δ<1.5)', d.d < 1.5], ['нет петли seek (<=4)', ps.n <= 4]]);
@@ -445,7 +452,7 @@ def(23, 'клик по шкале одновременно у A и B', async () 
 def(24, 'эхо: нет POST от исполнителя команды комнаты', async () => {
   const sc = await scene(['B', 'C']); const { A, B, C } = sc; const t0 = Date.now();
   await A.ev('videoEl.pause(); 1'); await sleep(3000); await A.ev('videoEl.play(); 1'); await sleep(3000);
-  await A.ev('videoEl.currentTime += 30; 1'); await sleep(3500);
+  await A.ev('state.userActAt = Date.now(); videoEl.currentTime += 30; 1'); await sleep(3500);
   await A.ev('videoEl.playbackRate = 1.25; 1'); await sleep(3000); await A.ev('videoEl.playbackRate = 1; 1'); await sleep(3000);
   const ps = await postsOf([B, C], t0, 'seek', 'pause', 'play', 'rate');
   const types = {}; for (const X of [B, C]) for (const e of await postlog(X, t0)) types[e[1]] = (types[e[1]] || 0) + 1;
@@ -472,7 +479,7 @@ def(26, 'джиттер и потери у B', async () => {
 def(27, 'скорость B 0,5 Мбит/с: B буферит, остальные ждут', async () => {
   const sc = await scene(['B', 'C']); const { A, B, C } = sc;
   await net(B, { down: 62500 }); await sleep(1500);
-  const t0 = Date.now(); await A.ev('videoEl.currentTime += 300; 1'); await sleep(25000);
+  const t0 = Date.now(); await A.ev('state.userActAt = Date.now(); videoEl.currentTime += 300; 1'); await sleep(25000);
   const pa = pauseRuns(await samples(A, t0)), pc = pauseRuns(await samples(C, t0));
   const bBuf = await B.ev('!!state.room.buffering || videoEl.readyState<3');
   await net(B, {});
@@ -532,7 +539,7 @@ def(32, 'блок /watch/stream у B при входе', async () => {
 def(33, 'блок фрагментов HLS у B на 5 с', async () => {
   const sc = await scene(['B', 'C']); const { A, B, C } = sc; const t0 = Date.now();
   const r0 = Number(await reloads(B));
-  await block(B, ['*/api/proxy*']); await A.ev('videoEl.currentTime += 300; 1'); await sleep(5000); await unblock(B);
+  await block(B, ['*/api/proxy*']); await A.ev('state.userActAt = Date.now(); videoEl.currentTime += 300; 1'); await sleep(5000); await unblock(B);
   const conv = await convergeTime([A, B, C], 1.5, 40); const rl = Number(await reloads(B)) - r0;
   const ps = await postsOf([B], t0 + 500, 'seek');
   return V(`сошлись за ${conv === null ? 'нет' : fx(conv, 1) + ' с'}; перезапусков потока у B ${rl}; POST seek от B ${ps.n}`, [['B вернулся в синхрон', conv !== null], ['нет seek от B в комнату', ps.n === 0]]);
@@ -583,7 +590,7 @@ def(38, 'Debugger.pause у A (ведущего) 10 с', async () => {
 def(41, 'постоянные waiting у B: паузы у остальных за минуту', async () => {
   const X_MAX = 6; const sc = await scene(['B', 'C']); const { A, B, C } = sc;
   await net(B, { down: 100000 }); await sleep(1000);
-  const t0 = Date.now(); await A.ev('videoEl.currentTime += 300; 1'); await sleep(60000);
+  const t0 = Date.now(); await A.ev('state.userActAt = Date.now(); videoEl.currentTime += 300; 1'); await sleep(60000);
   const pa = pauseRuns(await samples(A, t0)), pc = pauseRuns(await samples(C, t0)); const wb = nk(await evlog(B, t0), 'waiting');
   return V(`за 60 с: waiting у B ${wb}; пауз A ${pa.n} (на паузе ${sec(pa.total)} с), C ${pc.n} (${sec(pc.total)} с); допуск X=${X_MAX}`,
     [['пауз A <= X', pa.n <= X_MAX], ['пауз C <= X', pc.n <= X_MAX]]);
@@ -709,7 +716,7 @@ async function openingCase(autos) {
   const OP = [{ type: 'op', start: 100, end: 190 }];
   const sc = await scene(['B', 'C']); const { A, B, C } = sc;
   await setSkips(A, OP, autos.A); await setSkips(B, OP, autos.B); await setSkips(C, OP, autos.C);
-  await A.ev('videoEl.currentTime = 90; 1'); await sleep(5000);
+  await A.ev('state.userActAt = Date.now(); videoEl.currentTime = 90; 1'); await sleep(5000);
   // ждём, пока все дойдут до начала опенинга (после перемотки назад загрузка бывает долгой), потом 8 с
   const t1 = Date.now();
   await Promise.all(sc.all().map((X) => waitFor(X, 'videoEl.currentTime >= 101', 60000))); await sleep(8000);
@@ -730,7 +737,7 @@ def(65, 'опенинг: автопропуск только у B', async () => 
 def(66, 'эндинг до конца: автопереход ровно 1 раз', async () => {
   const sc = await scene(['B', 'C']); const { A, B, C } = sc; const D = Number(await dur(A));
   for (const X of sc.all()) await setSkips(X, [{ type: 'ed', start: D - 10, end: D + 30 }], true);
-  const t0 = Date.now(); await A.ev(`videoEl.currentTime = ${D - 25}; 1`);
+  const t0 = Date.now(); await A.ev(`state.userActAt = Date.now(); videoEl.currentTime = ${D - 25}; 1`);
   const ok = await waitFor(A, `state.curEp==='${Number(EP) + 1}'`, 70000);
   await sleep(25000); const r = await sameEp(sc.all()); const ps = await postsOf(sc.all(), t0, 'episode');
   return V(`серии у A/B/C ${r.map((x) => x.ep).join('/')}; POST episode ${ps.n} (${JSON.stringify(ps.by)})`,
@@ -739,7 +746,7 @@ def(66, 'эндинг до конца: автопереход ровно 1 ра�
 def(67, 'конец серии без автоперехода у ведущего', async () => {
   const sc = await scene(['B', 'C']); const { A, B, C } = sc; const D = Number(await dur(A));
   await A.ev(`document.getElementById('chkAutoNext').checked=false; 1`); const t0 = Date.now();
-  await A.ev(`videoEl.currentTime = ${D - 12}; 1`); await sleep(30000);
+  await A.ev(`state.userActAt = Date.now(); videoEl.currentTime = ${D - 12}; 1`); await sleep(30000);
   const r = await Promise.all(sc.all().map((X) => J(X, `({stop: videoEl.paused||videoEl.ended, ep: state.curEp, t: videoEl.currentTime})`)));
   const ps = await postsOf(sc.all(), t0, 'episode');
   return V(`стоят A/B/C ${r.map((x) => x.stop).join('/')}; серия ${r.map((x) => x.ep).join('/')}; позиции ${r.map((x) => fx(x.t, 0)).join('/')}; POST episode ${ps.n}`,
@@ -747,7 +754,7 @@ def(67, 'конец серии без автоперехода у ведущег
 }, { t: 150000 });
 def(69, 'ведомый дошёл до конца раньше ведущего', async () => {
   const sc = await scene(['B', 'C']); const { A, B, C } = sc; const D = Number(await dur(A));
-  await A.ev(`videoEl.currentTime = ${D - 35}; 1`); await sleep(7000); const t0 = Date.now();
+  await A.ev(`state.userActAt = Date.now(); videoEl.currentTime = ${D - 35}; 1`); await sleep(7000); const t0 = Date.now();
   await quietShift(B, 30); const ok = await waitFor(A, `state.curEp==='${Number(EP) + 1}'`, 70000);
   await sleep(25000); const r = await sameEp(sc.all()); const ps = await postsOf(sc.all(), t0, 'episode');
   return V(`серии у A/B/C ${r.map((x) => x.ep).join('/')}; POST episode ${ps.n} (${JSON.stringify(ps.by)})`,
@@ -766,7 +773,7 @@ def(74, 'одновременные pause у A и play у B', async () => {
 });
 def(75, 'seek у A и смена серии у B одновременно', async () => {
   const sc = await scene(['B', 'C']); const { A, B, C } = sc;
-  await Promise.all([A.ev('videoEl.currentTime += 100; 1'), B.ev('stepEpisode(1); 1')]);
+  await Promise.all([A.ev('state.userActAt = Date.now(); videoEl.currentTime += 100; 1'), B.ev('stepEpisode(1); 1')]);
   await sleep(8000); await Promise.all(sc.all().map((X) => waitFor(X, `!!state.room && !videoEl.paused && videoEl.readyState>=3`, 70000))); await sleep(5000);
   const r = await sameEp(sc.all()); const d = await delta([A, B, C]);
   return V(`серии A/B/C ${r.map((x) => x.ep).join('/')}; src ${r.map((x) => x.src).join('/')}; Δ ${fx(d.d)} с`,
@@ -841,6 +848,102 @@ def(85, 'hb после leave: нет призрака', async () => {
   await sleep(4000);
   const back = await A.ev(`(state.room.members||[]).some(m=>m.id==='${idB}')`);
   return V(`B пропал из списка за ${sec(gone)} с после выхода; после запоздавшего hb снова в списке: ${back}`, [['призрак не вернулся', back === false]]);
+}, { t: 150000 });
+
+// --- Добавлено 22.12: заморозка, скрытая вкладка, дрожание и задержка POST, SSE, смена ведущего ---
+// Задержка исходящих POST /room/*/event в странице: {rand: мс} - случайная 0..rand, {ms, type} - фиксированная для типа
+const delayPosts = (X, cfg) => X.ev(`(()=>{ window.__delay=${JSON.stringify(cfg)}; if(window.__dl) return 1; window.__dl=1; const F=window.fetch;
+  window.fetch=function(u,op){ const c=window.__delay; try{ if(c&&op&&op.method==='POST'&&/\\/room\\/[^/]+\\/event/.test(String(u))){
+    let ty='?'; try{ ty=JSON.parse(op.body).type }catch(e){} if(!c.type||c.type===ty){ const a=arguments, self=this;
+    return new Promise(r=>setTimeout(r,c.rand?Math.random()*c.rand:c.ms)).then(()=>F.apply(self,a)); } } }catch(e){} return F.apply(this,arguments) };
+  return 1 })()`);
+const undelayPosts = (X) => X.ev('window.__delay=null; 1');
+def(86, 'B заморожен (Debugger.pause) на 150 с', async () => {
+  const sc = await scene(['B', 'C']); const { A, B, C } = sc; const t0 = Date.now();
+  await dbgPause(B); await sleep(150000);
+  const dAC = await delta([A, C]); const tEnd = Date.now();
+  const pa = pauseRuns(await samples(A, t0)), pc = pauseRuns(await samples(C, t0));
+  await dbgResume(B); await sleep(15000); const d = await delta([A, B, C]);
+  return V(`самая долгая пауза за 150 с: A ${sec(pa.longest)} с${pa.open ? ' (не снята)' : ''}, C ${sec(pc.longest)} с${pc.open ? ' (не снята)' : ''}; A и C играют к концу заморозки: ${dAC.playing}; через 15 с после resume Δ ${fx(d.d)} с, играют ${d.playing}`,
+    [['пауза A<=35 с', pa.longest <= 35000], ['пауза C<=35 с', pc.longest <= 35000], ['A и C играют после заморозки', dAC.playing && !pa.open && !pc.open],
+      ['B догнал: Δ<1.5', d.d < 1.5]]);
+}, { t: 270000 });
+def(87, 'B на другой странице 60 с и возврат', async () => {
+  const sc = await scene(['B', 'C']); const { A, B, C } = sc; const id = await B.ev('state.anime.id'), ep = await B.ev('state.curEp');
+  const t0 = Date.now(); await B.ev(`showTab('home'); 1`); await sleep(60000);
+  const pa = pauseRuns(await samples(A, t0)), pc = pauseRuns(await samples(C, t0));
+  const tkB = nk(await postlog(B, t0), 'tick'), tk = await tickers([A, C], t0 + 5000);
+  await B.ev(`openAnime(${JSON.stringify(id)}, ${JSON.stringify(ep)}); 1`); await sleep(10000);
+  const d = await delta([A, B, C]);
+  return V(`пока B на другой странице: пауза A ${sec(pa.total)} с, C ${sec(pc.total)} с суммарно; tick от B ${tkB}; tick от A/C ${tk.join(',') || '-'}; через 10 с после возврата Δ ${fx(d.d)} с, играют ${d.playing}`,
+    [['пауза A<3 с', pa.total < 3000], ['пауза C<3 с', pc.total < 3000], ['B не ведущий (нет tick)', tkB === 0], ['tick только от A', tk.length === 1 && tk[0] === 'A'], ['Δ<1', d.d < 1]]);
+}, { t: 200000 });
+def(88, 'хозяин ушёл на другую страницу за 40 с до конца серии', async () => {
+  const sc = await scene(['B', 'C']); const { A, B, C } = sc; const D = Number(await dur(A)); const next = String(Number(EP) + 1);
+  await A.ev(`state.userActAt = Date.now(); videoEl.currentTime = ${D - 46}; 1`);
+  const ok = await Promise.all([B, C].map((X) => waitFor(X, `videoEl.currentTime>=${D - 40} && !videoEl.paused && videoEl.readyState>=3`, 60000)));
+  const pos = Number(await B.ev('videoEl.currentTime')); const tShow = Date.now(); const tEnd = tShow + (D - pos) * 1000;
+  await A.ev(`showTab('home'); 1`);
+  const at = {};
+  while (Date.now() - tShow < 90000 && !(at.B && at.C)) {
+    for (const X of [B, C]) if (!at[X.name] && (await X.ev('state.curEp')) === next) at[X.name] = Date.now();
+    await sleep(300);
+  }
+  const dt = (k) => (at[k] ? (at[k] - tEnd) / 1000 : null);
+  const ps = await postsOf([B, C], tShow, 'episode');
+  const fin = await Promise.all([B, C].map((X) => J(X, `({t: videoEl.currentTime, p: videoEl.paused, e: videoEl.ended, ep: state.curEp})`)));
+  return V(`в конце B/C: ${fin.map((x) => `${fx(x.t, 0)} с${x.p ? ' пауза' : ''}${x.e ? ' ended' : ''} серия ${x.ep}`).join(' / ')}; до конца серии было ${fx(D - pos, 0)} с; серия ${next} у B ${dt('B') === null ? 'нет' : fx(dt('B'), 1) + ' с'}, у C ${dt('C') === null ? 'нет' : fx(dt('C'), 1) + ' с'} после конца; POST episode ${ps.n}`,
+    [['B и C на позиции до ухода A', ok.every(Boolean)], ['B перешёл <=20 с после конца', dt('B') !== null && dt('B') <= 20], ['C перешёл <=20 с после конца', dt('C') !== null && dt('C') <= 20]]);
+}, { t: 220000 });
+def(89, 'канал 2 Мбит/с у всех и перемотка A на +300 с', async () => {
+  const sc = await scene(['B', 'C']); const { A, B, C } = sc;
+  for (const X of sc.all()) await net(X, { down: 250000 });
+  await sleep(2000);
+  const t0 = Date.now(); await A.ev('state.userActAt = Date.now(); videoEl.currentTime += 300; 1'); await sleep(60000);
+  const pb = pauseRuns(await samples(B, t0 + 1500)), pc = pauseRuns(await samples(C, t0 + 1500)); const d = await delta([A, B, C]);
+  return V(`за 60 с после перемотки: пауз B ${pb.n} (всего ${sec(pb.total)} с), C ${pc.n} (${sec(pc.total)} с); Δ в конце ${fx(d.d)} с, играют ${d.playing}`,
+    [['пауз B<=2', pb.n <= 2], ['пауз C<=2', pc.n <= 2], ['Δ<1.5', d.d < 1.5]]);
+}, { t: 170000 });
+def(90, '10 перемоток стрелками у A при дрожании POST 0-400 мс', async () => {
+  const sc = await scene(['B', 'C']); const { A, B, C } = sc; await delayPosts(A, { rand: 400 });
+  const keys = ['ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'ArrowRight', 'ArrowLeft'];
+  for (const k of keys) { await A.ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'${k}',bubbles:true})); 1`); await sleep(120); }
+  const tEnd = Date.now(), pEnd = Number(await A.ev('videoEl.currentTime'));
+  await sleep(10000);
+  const d = await delta([A, B, C]); const exp = pEnd + (Date.now() - tEnd) / 1000; const off = d.pos.map((p) => p - exp);
+  const rb = rollbacks(await samples(A, tEnd));
+  return V(`итог A после клавиш ${fx(pEnd, 1)} с, ожидаемо сейчас ${fx(exp, 1)}; отклонения ${off.map((x) => fx(x, 1)).join('/')} с; откатов A ${rb}; Δ ${fx(d.d)} с`,
+    [['все ±1.5 от последней позиции', off.every((x) => Math.abs(x) <= 1.5)], ['A не откатился', rb === 0]]);
+});
+def(91, 'задержка POST tick ведущего 3,5 с на 30 с', async () => {
+  const sc = await scene(['B', 'C']); const { A, B, C } = sc; await delayPosts(A, { type: 'tick', ms: 3500 });
+  const t0 = Date.now(); const s = await sampleDelta([A, B, C], 30); await undelayPosts(A);
+  const rb = [rollbacks(await samples(B, t0), 1), rollbacks(await samples(C, t0), 1)];
+  return V(`откаты >1 с у B/C ${rb.join('/')}; макс Δ за 30 с ${fx(s.max)} с (точек ${s.ds.length}, с паузой ${s.paused}), хвост ${fx(s.tail)} с`,
+    [['у B нет откатов', rb[0] === 0], ['у C нет откатов', rb[1] === 0], ['Δ<1.5', s.max < 1.5]]);
+}, { t: 150000 });
+def(92, 'SSE хозяина заблокирован 15 с', async () => {
+  const sc = await scene(['B', 'C']); const { A, B, C } = sc; const idA = await A.ev('roomMemberId()'); const t0 = Date.now();
+  await A.ev(`window.__ES0=window.EventSource; window.EventSource=class{ constructor(){ throw new Error('blocked') } }; state.room.es.close(); 1`);
+  await sleep(15000); const tUn = Date.now();
+  const pb = pauseRuns((await samples(B, t0)).filter((r) => r[0] <= tUn)), pc = pauseRuns((await samples(C, t0)).filter((r) => r[0] <= tUn));
+  await A.ev('window.EventSource=window.__ES0; 1'); await sleep(25000);
+  const inRoom = await A.ev(`!!state.room && !!state.room.es && state.room.es.readyState===1`);
+  const seen = await B.ev(`(state.room.members||[]).some(m=>m.id==='${idA}')`); const d = await delta([A, B, C]);
+  return V(`пока SSE закрыт: пауза B ${sec(pb.total)} с, C ${sec(pc.total)} с суммарно; через 25 с после разблокировки A в комнате ${inRoom}, виден у B ${seen}; Δ ${fx(d.d)} с`,
+    [['пауза B<3 с', pb.total < 3000], ['пауза C<3 с', pc.total < 3000], ['A снова в комнате', inRoom === true && seen === true], ['Δ<1', d.d < 1]]);
+}, { t: 150000 });
+def(93, 'хозяин в новой вкладке: после ухода старой A2 ведущий', async () => {
+  const sc = await scene([]); const { A } = sc; const A2 = await sc.join('A2'); await sleep(4000);
+  const id2 = await A2.ev('roomMemberId()'), idA = await A.ev('roomMemberId()');
+  const pA = Number(await A.ev('videoEl.currentTime')); const tc = Date.now(); await closeTab(A);
+  let tTick = null;
+  while (Date.now() - tc < 10000) { if (nk(await postlog(A2, tc), 'tick') > 0) { tTick = Date.now() - tc; break; } await sleep(300); }
+  await sleep(Math.max(0, tc + 10000 - Date.now()));
+  const leader = await A2.ev('roomLeaderId()'); const st = await J(A2, `({t: videoEl.currentTime, p: videoEl.paused})`);
+  const off = st.t - (pA + (Date.now() - tc) / 1000);
+  return V(`member A ${idA}, A2 ${id2}; первый tick от A2 через ${tTick === null ? 'нет (10 с)' : sec(tTick) + ' с'}; ведущий у A2 ${leader === id2 ? 'A2' : leader === idA ? 'A' : String(leader)}; A2 на паузе ${st.p}, отклонение от хода A ${fx(off, 1)} с`,
+    [['member разные', !!id2 && id2 !== idA], ['tick от A2 за 10 с', tTick !== null], ['ведущий A2', leader === id2], ['A2 играет, |отклонение|<1', !st.p && Math.abs(off) < 1]]);
 }, { t: 150000 });
 
 // ---------- запуск ----------

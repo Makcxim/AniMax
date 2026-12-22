@@ -1440,7 +1440,8 @@ def rooms_save() -> None:
     global _rooms_saved_at
     with _rooms_save_lock:
         with _rooms_lock:
-            data = {k: {"state": dict(r["state"]), "host": r["host"], "updated": r["updated"]} for k, r in _rooms.items()}
+            data = {k: {"state": dict(r["state"]), "host": r["host"], "host_key": r.get("host_key", ""),
+                        "updated": r["updated"]} for k, r in _rooms.items()}
         tmp = ROOMS_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
@@ -1467,24 +1468,40 @@ def rooms_load() -> None:
         else:
             st["playing"] = False  # после перезапуска все стоят, пока кто-то не нажмёт плей
         st["at"] = now
-        _rooms[rid] = {"id": rid, "state": st, "members": {}, "host": r.get("host"), "subs": [],
+        _rooms[rid] = {"id": rid, "state": st, "members": {}, "host": r.get("host"), "host_key": r.get("host_key", ""), "subs": [],
                        "updated": r.get("updated", now), "cond": threading.Condition()}
+
+
+def _member_waited(v: dict, now: float) -> bool:
+    """Участник, загрузку которого ждёт комната: грузится меньше 30 с, на месте и не отошёл."""
+    return (bool(v.get("buffering")) and not v.get("away") and now - v["seen"] < 60
+            and now - (v.get("bsince") or now) < 30)
+
+
+def _room_leader(room: dict, now: float):
+    """Ведущий: хозяин, если он на месте, готов и шлёт пульс; иначе первый такой участник по порядку входа."""
+    def ok(v):
+        return (v.get("conns", 0) > 0 and now - v.get("last_post", v["seen"]) < 6 and not v.get("away")
+                and not v.get("failed") and not _member_waited(v, now))
+    ms = room["members"]
+    host = room.get("host")
+    if host in ms and ok(ms[host]):
+        return host
+    return next((k for k, v in ms.items() if ok(v)), None)
 
 
 def _room_public(room: dict) -> dict:
     now = time.time()
     st = dict(room["state"])
     # Пока кто-то грузит, общее время стоит: все ждут его
-    waiting = any(v.get("buffering") and now - v["seen"] < 60 and now - (v.get("bsince") or now) < 30
-                  for v in room["members"].values())
+    waiting = any(_member_waited(v, now) for v in room["members"].values())
     if st.get("playing") and st.get("at") and not waiting:
         st["position"] = st.get("position", 0) + (now - st["at"]) * st.get("rate", 1)
     st["at"] = now
-    members = [{"id": k, "name": v["name"],
-                "buffering": bool(v.get("buffering")) and now - (v.get("bsince") or now) < 30,
-                "failed": bool(v.get("failed"))}
+    members = [{"id": k, "name": v["name"], "buffering": _member_waited(v, now), "failed": bool(v.get("failed")),
+                "away": bool(v.get("away")), "quiet": round(now - v.get("last_post", v["seen"]), 1)}
                for k, v in room["members"].items() if now - v["seen"] < 60]
-    return {"id": room["id"], "state": st, "members": members, "host": room["host"]}
+    return {"id": room["id"], "state": st, "members": members, "host": room["host"], "leader": _room_leader(room, now)}
 
 
 def room_cleanup() -> None:
@@ -1496,14 +1513,15 @@ def room_cleanup() -> None:
             del _rooms[rid]
 
 
-def room_create(state: dict, member: str, name: str, rid: str = "") -> dict:
+def room_create(state: dict, member: str, name: str, rid: str = "", host_key: str = "") -> dict:
     room_cleanup()
     # Владелец может пересоздать пропавшую комнату с прежним id - ссылка у друзей остаётся рабочей
     if not re.fullmatch(r"[\w-]{6,16}", rid or "") or room_get(rid):
         rid = secrets.token_urlsafe(6)
     name = _clean_name(name)
-    room = {"id": rid, "state": {**state, "at": time.time()}, "members": {member: {"name": name, "seen": time.time()}},
-            "host": member, "subs": [], "updated": time.time(), "cond": threading.Condition()}
+    room = {"id": rid, "state": {**state, "at": time.time()},
+            "members": {member: {"name": name, "seen": time.time(), "last_post": time.time()}},
+            "host": member, "host_key": host_key[:40], "subs": [], "updated": time.time(), "cond": threading.Condition()}
     with _rooms_lock:
         _rooms[rid] = room
     rooms_save()
@@ -1538,11 +1556,25 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
         else:
             # Время начала загрузки: застрявшего дольше 30 с комната больше не ждёт
             bsince = (prev.get("bsince") or now) if buffering else None
-            failed = bool(event.get("failed")) if kind == "buffer" else prev.get("failed", False)
-            room["members"][member] = {**prev, "name": name, "seen": now, "buffering": buffering and not failed,
-                                       "bsince": bsince, "failed": failed}
-        # Тик ведущего, отправленный до чужого действия, приходит после него и вернул бы всех на старое место
-        stale_tick = kind == "tick" and now - room.get("last_act", 0) < 2.5
+            failed = bool(event["failed"]) if kind == "buffer" and "failed" in event else prev.get("failed", False)
+            away = bool(event["away"]) if kind == "buffer" and "away" in event else prev.get("away", False)
+            room["members"][member] = {**prev, "name": name, "seen": now, "last_post": now,
+                                       "buffering": buffering and not failed, "bsince": bsince, "failed": failed, "away": away}
+        is_member = member in room["members"] and kind not in ("leave", "join")
+        sent = event.get("sent")
+        # Время отправки в часах сервера: позицию можно пересчитать на любую задержку доставки до 10 с
+        fresh = isinstance(sent, (int, float)) and -0.5 <= now - sent < 10
+        # Тик принимается только от ведущего, свежий и про текущую серию; и не сразу после чужого действия -
+        # иначе отправленный раньше тик вернул бы всех на старое место
+        stale_tick = kind == "tick" and (not fresh or sent < room.get("last_act", 0) + 0.3
+                                         or member != _room_leader(room, now) or str(event.get("ep")) != str(st.get("ep")))
+        # Действия одного участника применяются по порядку отправки: опоздавший запрос не перебивает более новый
+        reordered = False
+        if kind in ("play", "pause", "seek", "rate") and fresh and is_member:
+            m = room["members"][member]
+            reordered = sent < m.get("act_sent", 0)
+            if not reordered:
+                m["act_sent"] = sent
         if kind in ("play", "pause", "seek", "episode", "source", "rate"):
             room["last_act"] = now
         # Опоздавшее событие от прошлой серии (play/pause/seek/tick/source с другим ep) не возвращает комнату назад
@@ -1550,14 +1582,14 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
         fields = {"episode": ("anime_id", "title", "poster", "ep", "src", "voice", "position"),
                   "source": ("src", "voice", "position"), "rate": ("rate",),
                   "play": ("position",), "pause": ("position",), "seek": ("position",), "tick": ("position",)}.get(kind, ())
-        if kind in ("play", "pause", "seek", "episode", "source", "rate", "tick") and not stale_tick and not other_ep:
+        if (kind in ("play", "pause", "seek", "episode", "source", "rate", "tick") and is_member
+                and not stale_tick and not other_ep and not reordered):
             for key in fields:
                 if key in event:
                     st[key] = event[key]
             # Позиция измерена отправителем в момент sent (время сервера) - время в пути до сервера не теряется
-            sent = event.get("sent")
-            if "position" in event and isinstance(sent, (int, float)) and 0 <= now - sent < 3:
-                st["position"] = float(event["position"]) + (now - sent) * st.get("rate", 1) if st.get("playing") or kind == "play" else st["position"]
+            if "position" in event and fresh and kind != "pause" and (st.get("playing") or kind == "play"):
+                st["position"] = float(event["position"]) + max(0.0, now - sent) * st.get("rate", 1)
             if kind == "play":
                 st["playing"] = True
                 st["wait"] = ""
@@ -1568,8 +1600,9 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
                 st["playing"] = bool(event.get("playing", st.get("playing")))
             st["at"] = now
         room["updated"] = now
-        out = {"type": kind, "from": member, "name": name, "state": _room_public(room)["state"],
-               "members": _room_public(room)["members"], "text": str(event.get("text") or "")[:500]}
+        pub = _room_public(room)
+        out = {"type": kind, "from": member, "name": name, "state": pub["state"], "members": pub["members"],
+               "host": pub["host"], "leader": pub["leader"], "text": str(event.get("text") or "")[:500]}
         for q in room["subs"]:
             q.append(out)
         room["cond"].notify_all()
@@ -1578,7 +1611,7 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
     return out
 
 
-def room_stream(handler, rid: str, member: str, name: str) -> None:
+def room_stream(handler, rid: str, member: str, name: str, key: str = "") -> None:
     """Держит соединение и отдаёт события комнаты как text/event-stream, пинг раз в 15 с."""
     room = room_get(rid)
     if not room:
@@ -1588,6 +1621,8 @@ def room_stream(handler, rid: str, member: str, name: str) -> None:
     q = []
     with room["cond"]:
         room["subs"].append(q)
+        if key and key == room.get("host_key") and handler._session() == "owner":
+            room["host"] = member
         prev = room["members"].get(member) or {}
         room["members"][member] = {**prev, "name": name, "seen": time.time(), "buffering": prev.get("buffering", False),
                                    "conns": prev.get("conns", 0) + 1}
@@ -1603,8 +1638,8 @@ def room_stream(handler, rid: str, member: str, name: str) -> None:
         handler.wfile.flush()
 
     try:
-        send({"type": "hello", "state": _room_public(room)["state"], "members": _room_public(room)["members"],
-              "host": room["host"]})
+        pub = _room_public(room)
+        send({"type": "hello", "state": pub["state"], "members": pub["members"], "host": pub["host"], "leader": pub["leader"]})
         room_event(rid, member, name, {"type": "join"})
         while True:
             with room["cond"]:
@@ -1830,7 +1865,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
             if len(parts) > 4 and parts[4] == "stream":
                 member = (qs.get("member") or [""])[0][:40] or secrets.token_hex(4)
                 name = (qs.get("name") or ["Гость"])[0][:40]
-                room_stream(self, rid, member, name)
+                room_stream(self, rid, member, name, (qs.get("key") or [""])[0][:40])
                 return
             room = room_get(rid)
             self._send_json(_room_public(room) if room else {"error": "комнаты нет"}, 200 if room else 404)
@@ -1968,7 +2003,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
         body = self._read_json_body()
         if rel == "/api/room" and not self._is_guest():
             room = room_create(body.get("state") or {}, str(body.get("member") or "owner")[:40],
-                               str(body.get("name") or "Хозяин")[:40], str(body.get("id") or ""))
+                               str(body.get("name") or "Хозяин")[:40], str(body.get("id") or ""), str(body.get("key") or ""))
             self._send_json(room)
             return
         if rel.startswith("/api/room/") and rel.endswith("/event"):
@@ -1987,7 +2022,8 @@ class AnimeHandler(BaseHTTPRequestHandler):
             except LookupError as e:
                 self._send_json({"error": str(e)}, 404)
                 return
-            self._send_json({"ok": True, "state": out["state"]})
+            self._send_json({"ok": True, "state": out["state"], "members": out["members"], "host": out["host"],
+                             "leader": out["leader"]})
             return
         if self._is_guest() and rel != "/api/watch/report":
             self._send_json({"error": "Гость не может это менять"}, 403)

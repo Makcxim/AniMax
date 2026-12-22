@@ -2267,10 +2267,16 @@ function parkPlayback(){
   if(state.parkTimer) return;
   videoEl.pause();
   state.parkTimer = setTimeout(() => { state.parkTimer = null; stopPlayback(); }, PARK_MS);
+  if(state.room) roomSetAway(true);
 }
 function unparkPlayback(){
+  const wasParked = !!state.parkTimer;
   clearTimeout(state.parkTimer);
   state.parkTimer = null;
+  if(wasParked && state.room){
+    roomSetAway(false);
+    setTimeout(() => { if(!state.room) return; quietSeek(roomExpectedPosition()); roomSyncPlayState(); }, 100);
+  }
 }
 
 async function openAnime(id, explicitEp=null, fromHash=false){
@@ -2847,14 +2853,14 @@ async function tryCandidate(idx, token){
       fetchAniSkip(state.anime.mal_id, state.curEp, token);
     }
 
-    if(state.playerMode === 'iframe' && state.iframeUrl){
+    if(state.playerMode === 'iframe' && state.iframeUrl && !state.room){
       renderIframe();
       reportSource(cand.src, true);
       return;
     }
 
     if(!state.streams.length){
-      if(state.iframeUrl){
+      if(state.iframeUrl && !state.room){
         renderIframe();
         reportSource(cand.src, true);
         return;
@@ -2999,7 +3005,7 @@ function showSpinner(text=''){
 function hideSpinner(){ document.getElementById('cpSpinner')?.classList.add('hidden'); }
 
 function startStreamPlayback(token = state.playToken){
-  if(state.playerMode === 'iframe' && state.iframeUrl){
+  if(state.playerMode === 'iframe' && state.iframeUrl && !state.room){
     renderIframe();
     return;
   }
@@ -3094,6 +3100,11 @@ function tryRouteIndex(st, chain, idx, token){
     hls.attachMedia(v);
     hls.on(Hls.Events.MANIFEST_PARSED, onReady);
     hls.on(Hls.Events.FRAG_LOADED, () => { state.reconnectTry = 0; });
+    // Какой кусок качается сейчас: по его байтам видно, что медленная загрузка идёт, а не зависла
+    hls.on(Hls.Events.FRAG_LOADING, (_, d) => { state.loadingFrag = d.frag; });
+    // Продолжение с истории или перемотка попадает на 0,1-0,3 с раньше загруженного куска: на паузе плеер так и
+    // грузится вечно, сдвигаем на начало куска (в комнате то же делает сверка раз в секунду)
+    hls.on(Hls.Events.FRAG_BUFFERED, () => { if(videoEl.paused || videoEl.seeking) roomNudgeGap(); });
     hls.on(Hls.Events.ERROR, (_, data) => {
       if(!data.fatal) return;
       if(!started){ failNext(); return; }
@@ -3199,6 +3210,7 @@ function jumpPastSkip(seg){
     return;
   }
   state.ownSeek = true;
+  state.userActAt = Date.now();
   videoEl.currentTime = seg.end;
 }
 
@@ -3931,6 +3943,11 @@ function roomName(){
   if(!n){ n = (prompt('Как тебя показывать в комнате?') || '').trim().slice(0, 30) || 'Гость'; localStorage.setItem('anime_guest_name', n); }
   return n;
 }
+function roomOwnerKey(){
+  let k = localStorage.getItem('anime_owner_key');
+  if(!k){ k = Math.random().toString(36).slice(2, 14); localStorage.setItem('anime_owner_key', k); }
+  return k;
+}
 function roomLink(){ return location.origin + location.pathname + '?room=' + encodeURIComponent(state.room.id); }
 function roomCurrentVoice(){ return ((state.autoCandidates || [])[state.autoCandidateIdx || 0] || {}).voice || ''; }
 
@@ -3938,15 +3955,44 @@ async function roomSend(type, extra={}){
   if(!state.room) return;
   const body = { type, member: roomMemberId(), name: roomName(), ...extra };
   if('position' in body && state.room.offset != null) body.sent = (Date.now() + state.room.offset) / 1000;
+  const act = ['play', 'pause', 'seek', 'episode', 'source', 'rate'].includes(type);
+  if(act) state.roomInflight = (state.roomInflight || 0) + 1;
+  const room = state.room;
   try{
     const t0 = Date.now();
     const res = await apiFetch('/room/' + encodeURIComponent(state.room.id) + '/event', { method: 'POST', body: JSON.stringify(body) });
+    if(state.room !== room) return;  // за время запроса вышли или перешли в другую комнату
     roomClockSample(t0, Date.now(), res.state?.at);
-    if(res.state && !['hb', 'tick', 'buffer'].includes(type)){ state.room.state = res.state; state.room.stateAt = roomStateAt(res.state); }
+    roomTakeMeta(res);
+    if(res.state && act && (res.state.at || 0) >= (state.room.state?.at || 0)){
+      state.room.state = res.state; state.room.stateAt = roomStateAt(res.state);
+      // Два действия столкнулись: чужое пришло ко мне раньше, а сервер последним применил моё - встаю туда, где комната.
+      // Только если после этой отправки я сам ничего не делал (быстрые клики по шкале не откатываются назад)
+      const want = roomExpectedPosition();
+      if(['play', 'pause', 'seek'].includes(type) && !state.roomFollowing && (state.roomLocalAt || 0) <= t0
+        && String(state.curEp) === String(res.state.ep) && !state.roomAwaitSrcAt && !videoEl.ended
+        && Math.abs(videoEl.currentTime - want) > 1)
+        quietSeek(want + (res.state.playing ? (state.roomSeekComp ?? 0.2) : 0));
+    }
   }catch(e){
     if(/комнаты нет/.test(e.message) && !state.me?.guest) roomRecreate();
     else if(!['hb', 'tick', 'buffer'].includes(type)) toast('Комната: ' + e.message);
+  }finally{
+    if(act) state.roomInflight = Math.max(0, (state.roomInflight || 1) - 1);
   }
+}
+
+// Состав, хозяин и ведущий приходят от сервера в каждом сообщении и ответе
+function roomTakeMeta(m){
+  if(!state.room || !m) return;
+  if(m.members){ state.room.members = m.members; state.room.membersAt = Date.now(); }
+  if(m.host) state.room.host = m.host;
+  if('leader' in m) state.room.leader = m.leader;
+}
+function roomSetAway(on){
+  if(!state.room || state.roomAway === on) return;
+  state.roomAway = on;
+  roomSend('buffer', { buffering: false, away: on });
 }
 
 // Комната пропала на сервере - хозяин поднимает её заново с тем же id, ссылка у друзей не меняется
@@ -3954,7 +4000,7 @@ async function roomRecreate(){
   if(!state.room || state.roomRecreating) return;
   state.roomRecreating = true;
   try{
-    const room = await apiFetch('/room', { method: 'POST', body: JSON.stringify({ id: state.room.id,
+    const room = await apiFetch('/room', { method: 'POST', body: JSON.stringify({ id: state.room.id, key: roomOwnerKey(),
       member: roomMemberId(), name: roomName(), state: { ...roomPlaybackFields(), playing: !videoEl.paused } }) });
     joinRoom(room.id);
     toast('Комната восстановлена');
@@ -3976,7 +4022,7 @@ async function roomReconnect(){
 // из последних 8 замеров берётся тот, где запрос шёл быстрее всего (он точнее)
 function roomClockSample(t0, t1, at){
   if(!at || !state.room) return;
-  const samples = state.room.clock = (state.room.clock || []).concat({ rtt: t1 - t0, off: at * 1000 - (t0 + t1) / 2 }).slice(-8);
+  const samples = state.room.clock = (state.room.clock || []).concat({ rtt: t1 - t0, off: at * 1000 - (t0 + t1) / 2 }).slice(-16);
   state.room.offset = samples.reduce((a, b) => (b.rtt < a.rtt ? b : a)).off;
 }
 // Момент "at" состояния комнаты (время сервера) в своих часах: позиция пересчитывается с учётом задержки доставки
@@ -3999,7 +4045,7 @@ async function roomButton(){
   if(state.me?.guest) return;
   if(!state.anime){ toast('Сначала открой аниме'); return; }
   try{
-    const room = await apiFetch('/room', { method: 'POST', body: JSON.stringify({
+    const room = await apiFetch('/room', { method: 'POST', body: JSON.stringify({ key: roomOwnerKey(),
       member: roomMemberId(), name: roomName(), state: { ...roomPlaybackFields(), playing: !videoEl.paused } }) });
     joinRoom(room.id);
     setTimeout(() => navigator.clipboard?.writeText(roomLink()).then(
@@ -4010,18 +4056,22 @@ async function roomButton(){
 
 function joinRoom(id){
   leaveRoom(true);
+  if(state.playerMode === 'iframe'){ state.playerMode = 'hls'; const sp = document.getElementById('selPlayer'); if(sp) sp.value = 'hls'; }
   // buffering: null - сервер ещё не знает, готов ли я; первое же сообщение уйдёт обязательно
   state.room = { id, members: [], state: null, stateAt: 0, buffering: null };
-  const url = API + '/room/' + encodeURIComponent(id) + '/stream?member=' + encodeURIComponent(roomMemberId()) + '&name=' + encodeURIComponent(roomName());
-  const es = new EventSource(url, { withCredentials: true });
-  state.room.es = es;
+  const url = API + '/room/' + encodeURIComponent(id) + '/stream?member=' + encodeURIComponent(roomMemberId()) + '&name=' + encodeURIComponent(roomName())
+    + (state.me?.guest ? '' : '&key=' + encodeURIComponent(roomOwnerKey()));
   state.room.lastMsg = Date.now();
-  es.onmessage = ev => { if(state.room) state.room.lastMsg = Date.now(); try{ handleRoomMsg(JSON.parse(ev.data)); }catch{} };
-  es.onerror = () => { if(state.room) renderRoomBar('Связь с комнатой пропала, переподключаюсь…'); };
-  es.onopen = () => { if(state.room){ state.room.buffering = null; state.roomHelloSeen = false; } };
+  // Сверка запускается до потока: если поток не открылся, она же через несколько секунд переподключит
   document.getElementById('cpRoomBtn').classList.add('on');
   clearInterval(state.roomDriftTimer);
   state.roomDriftTimer = setInterval(roomDriftCheck, 1000);
+  let es;
+  try{ es = new EventSource(url, { withCredentials: true }); }catch{ renderRoomBar('Нет связи с комнатой, переподключаюсь…'); return; }
+  state.room.es = es;
+  es.onmessage = ev => { if(state.room) state.room.lastMsg = Date.now(); try{ handleRoomMsg(JSON.parse(ev.data)); }catch{} };
+  es.onerror = () => { if(state.room) renderRoomBar('Связь с комнатой пропала, переподключаюсь…'); };
+  es.onopen = () => { if(state.room){ state.room.buffering = null; state.roomHelloSeen = false; } };
   renderRoomBar();
 }
 function leaveRoom(silent=false){
@@ -4081,14 +4131,14 @@ function quietTake(kind){
 function roomLocalState(fields){
   if(!state.room || !state.room.state) return;
   Object.assign(state.room.state, fields);
-  state.room.stateAt = Date.now();
+  state.room.stateAt = state.roomLocalAt = Date.now();
+  if(state.room.offset != null) state.room.state.at = (Date.now() + state.room.offset) / 1000;
 }
 
 function handleRoomMsg(m){
   if(!state.room) return;
   if(m.type === 'ping') return;
-  if(m.members) state.room.members = m.members;
-  if(m.host) state.room.host = m.host;
+  roomTakeMeta(m);
   // Пульс участников: по нему ведущий видит, что у кого-то плеер завис (вкладка в фоне, внешний плеер)
   state.room.hb = state.room.hb || {};
   if(m.from) state.room.hb[m.from] = Date.now();
@@ -4096,8 +4146,13 @@ function handleRoomMsg(m){
   if(m.type === 'pause' && m.text) state.room.waitNote = m.text;
   if(m.type === 'play' || (m.type === 'pause' && !m.text && m.from !== roomMemberId())){ state.room.waitNote = ''; state.room.autoPaused = null; }
   // Пульс и тик несут свежее состояние комнаты - это и есть точка, от которой считается общее время
-  if(m.type === 'hb' || m.type === 'tick'){ if(m.state){ state.room.state = m.state; state.room.stateAt = roomStateAt(m.state); } renderRoomBar(); return; }
-  if(m.state){ state.room.state = m.state; state.room.stateAt = roomStateAt(m.state); }
+  // Старое состояние (создано до моего последнего действия) не применяем; пульсы и тики - не пока своё действие в пути
+  const newer = m.state && (m.state.at || 0) >= (state.room.state?.at || 0) - 0.001;
+  if(m.type === 'hb' || m.type === 'tick'){
+    if(newer && !state.roomInflight){ state.room.state = m.state; state.room.stateAt = roomStateAt(m.state); }
+    renderRoomBar(); return;
+  }
+  if(newer || m.type === 'hello'){ state.room.state = m.state; state.room.stateAt = roomStateAt(m.state); }
   // Чужое действие - несколько секунд не подгоняем и не шлём тики, пока все не применили его
   if(['play', 'pause', 'seek', 'episode', 'source', 'rate'].includes(m.type)) state.roomActAt = Date.now();
   const st = state.room.state || {};
@@ -4127,7 +4182,7 @@ function handleRoomMsg(m){
       }
     }
     // Уже на нужной серии (например, хозяин, создавший комнату) - сообщить, готово ли видео
-    if(m.type === 'hello' && !state.roomFollowing && !before) roomSetBuffering(!(videoEl.readyState >= 3 || !state.anime));
+    if(m.type === 'hello' && !state.roomFollowing && !before) roomSetBuffering(!(roomReadyEnough() || !state.anime));
     // После (пере)подключения несколько секунд не шлём тики: сначала догоняем комнату
     if(m.type === 'hello') state.roomActAt = Date.now();
   }
@@ -4151,12 +4206,39 @@ function roomSyncPlayState(){
   if(shouldPlay && videoEl.paused && videoEl.readyState < 2){
     videoEl.addEventListener('canplay', roomSyncPlayState, { once: true });
   } else if(shouldPlay && videoEl.paused){
+    // Моя пауза ещё не ушла в комнату (её шлём через 0,3 с) - не запускаем видео обратно, например по canplay после перемотки
+    if(state.roomPauseTimer) return;
     const want = roomExpectedPosition();
     if(Math.abs(videoEl.currentTime - want) > 0.4) quietSeek(want + (state.roomSeekComp ?? 0.2));
     quietPlay();
   } else if(!shouldPlay && !videoEl.paused){
     quietPause();
   }
+}
+
+// Сколько секунд загружено вперёд от текущего места
+function roomAhead(){
+  const t = videoEl.currentTime, b = videoEl.buffered;
+  for(let i = 0; i < b.length; i++) if(b.start(i) <= t + 0.3 && b.end(i) > t) return b.end(i) - t;
+  return 0;
+}
+// Готов продолжать с остальными: есть кадры и запас вперёд, чтобы не встать снова через пару секунд (как "6 с" у
+// Lampac). Запас 5 с, после повторных остановок 8 и 12 с; если буфер 3 с не растёт - хватит 2 с; один в комнате -
+// хватит кадров
+function roomReadyEnough(){
+  if(videoEl.readyState < 3) return false;
+  if(!(state.room?.members || []).some(x => x.id !== roomMemberId() && !x.away)) return true;
+  const ahead = roomAhead(), dur = videoEl.duration || 0;
+  if(dur && videoEl.currentTime + ahead >= dur - 0.5) return true;
+  if(Date.now() - (state.roomLastStall || 0) > 120000) state.roomNeedAhead = 5;
+  if(ahead >= (state.roomNeedAhead || 5)) return true;
+  if(Math.abs(ahead - (state.roomAheadLast ?? -1)) > 0.3){ state.roomAheadLast = ahead; state.roomAheadAt = Date.now(); }
+  return ahead >= 2 && Date.now() - (state.roomAheadAt || Date.now()) > 3000;
+}
+// Остановка посреди просмотра - в следующий раз ждём запас побольше
+function roomNoteStall(){
+  state.roomLastStall = Date.now();
+  state.roomNeedAhead = Math.min(12, (state.roomNeedAhead || 5) < 8 ? 8 : 12);
 }
 
 function roomSetBuffering(on){
@@ -4177,7 +4259,8 @@ function roomOnReady(){
     state.roomLocalEpisode = false;
     roomSend('source', { ...roomPlaybackFields(), playing: state.room.state?.playing !== false });
   }
-  roomSetBuffering(false);
+  // Запас ещё не набран - флаг загрузки снимет сверка, когда наберётся
+  if(roomReadyEnough()) roomSetBuffering(false);
   setTimeout(roomSyncPlayState, 200);
 }
 
@@ -4191,6 +4274,7 @@ function roomNudgeGap(){
     const s = b.start(i);
     if(s > t && s - t < 1.5 && b.end(i) - s > 1){
       state.roomQuietSeekTo = s + 0.05; state.roomQuietSeekAt = Date.now();
+      state.ownSeek = true;
       videoEl.currentTime = s + 0.05;
       return true;
     }
@@ -4202,24 +4286,28 @@ function roomSetRate(r){ if(Math.abs(videoEl.playbackRate - r) > 0.001){ roomQui
 
 // Ведущий - хозяин комнаты, пока он на месте и не грузится; иначе первый готовый участник
 function roomLeaderId(){
-  const lag = new Set(roomLaggers().map(x => x.id));
-  const ready = (state.room?.members || []).filter(x => !x.buffering && !x.failed && !lag.has(x.id));
+  if(state.room && 'leader' in state.room) return state.room.leader;
+  const ready = (state.room?.members || []).filter(x => !x.buffering && !x.failed && !x.away);
   return (ready.find(x => x.id === state.room.host) || ready[0] || {}).id;
 }
+// Сколько участник молчит (нет его запросов), по данным сервера с поправкой на возраст списка
+function roomQuietFor(x){ return (x.quiet || 0) + (Date.now() - (state.room.membersAt || Date.now())) / 1000; }
 function roomIsLeader(){ return !state.room || roomLeaderId() === roomMemberId(); }
 // Решения о пропуске опенинга и переходе серии принимает хозяин, пока он в комнате (даже если грузится):
 // иначе временный ведущий успевал перемотать всех, пока хозяин загружался
 function roomDecides(){
   if(!state.room) return true;
-  const hostHere = (state.room.members || []).some(x => x.id === state.room.host && !x.failed) && !roomLaggers().some(x => x.id === state.room.host);
+  const hostHere = (state.room.members || []).some(x => x.id === state.room.host && !x.failed && !x.away && roomQuietFor(x) < 6);
   return hostHere ? state.room.host === roomMemberId() : roomIsLeader();
 }
 
 // Участники, от которых давно не было пульса (каждый шлёт его раз в 2 с)
+// Участники, которых ждём: молчат 6-30 с и не отошли. Дольше 30 с - не ждём (ушёл и не вернулся)
 function roomLaggers(){
-  const now = Date.now(), me = roomMemberId(), hb = state.room.hb || {};
-  return (state.room.members || []).filter(x => x.id !== me && !(state.room.ignore || new Set()).has(x.id)
-    && now - (hb[x.id] || now) > 6000);
+  if(!state.room || Date.now() - (state.room.lastMsg || 0) > 4000) return [];  // сам не на связи - не сужу
+  const me = roomMemberId(), ign = state.room.ignore || new Set();
+  return (state.room.members || []).filter(x => x.id !== me && !ign.has(x.id) && !x.away
+    && roomQuietFor(x) > 6 && roomQuietFor(x) < 30);
 }
 function roomStopWaiting(){
   state.room.ignore = new Set([...(state.room.ignore || []), ...roomLaggers().map(x => x.id)]);
@@ -4231,7 +4319,8 @@ function roomStopWaiting(){
 // участник замолчал целиком, ведущий ставит комнату на паузу и ждёт его.
 function roomDriftCheck(){
   if(!state.room) return;
-  if(Date.now() - (state.room.lastMsg || 0) > 20000){ state.room.lastMsg = Date.now(); roomReconnect(); return; }
+  const deadAfter = (state.room.members || []).length > 1 ? 7000 : 20000;
+  if(Date.now() - (state.room.lastMsg || 0) > deadAfter){ state.room.lastMsg = Date.now(); roomReconnect(); return; }
   // Сам застрял в загрузке дольше 15 с - не держим остальных, догоню перемоткой
   if(state.room.buffering){
     state.roomBufSince = state.roomBufSince || Date.now();
@@ -4241,9 +4330,16 @@ function roomDriftCheck(){
       const st1 = state.room.state || {};
       if(st1.ep && !st1.src && String(st1.ep) !== String(state.curEp)){ state.roomFollowing = true; playEpisode(String(st1.ep)); }
       else { state.roomFollowing = false; roomSetBuffering(false); }
+      state.roomNoBufferUntil = Date.now() + 60000;
     }
   } else state.roomBufSince = 0;
   roomNudgeGap();
+  // Кусок видео ещё качается (медленный интернет) - поток не перезапускаем: перезапуск начал бы его заново
+  const fragLoaded = state.loadingFrag?.stats?.loaded || 0;
+  if(fragLoaded !== state.roomFragLoaded){ state.roomFragLoaded = fragLoaded; state.roomFragAt = Date.now(); }
+  const fragMoving = Date.now() - (state.roomFragAt || 0) < 4000;
+  // Потоки от прошлой серии (новая не загрузилась ни одним источником) не перезапускаем - это была бы чужая серия
+  const streamOk = String(state.streamEp) === String(state.curEp);
   // Инициатор новой серии 12 с не сообщает источник (у него ничего не грузится) - грузим серию сами
   const stA = state.room.state || {};
   if(state.roomAwaitSrcAt && Date.now() - state.roomAwaitSrcAt > 12000){
@@ -4254,7 +4350,7 @@ function roomDriftCheck(){
   // Перемотка висит дольше 10 с (CDN не отдал кусок) - перезапуск потока с общего времени
   if(videoEl.seeking){
     state.roomSeekingSince = state.roomSeekingSince || Date.now();
-    if(Date.now() - state.roomSeekingSince > 10000 && state.streams?.length && !state.roomFollowing){
+    if(Date.now() - state.roomSeekingSince > 10000 && state.streams?.length && !state.roomFollowing && !fragMoving && streamOk){
       state.roomSeekingSince = 0;
       state.pendingSeek = roomExpectedPosition();
       startStreamPlayback();
@@ -4263,6 +4359,12 @@ function roomDriftCheck(){
   // Пульс шлётся всегда, пока страница жива, даже во время загрузки серии
   const leader = roomIsLeader();
   state.roomTickN = (state.roomTickN || 0) + 1;
+  // Отдельный замер часов раз в 8 с (как у Lampac): лёгкий GET, его не задерживает очередь событий
+  if(state.roomTickN % 8 === 3){
+    const t0 = Date.now(), room = state.room;
+    fetch(API + '/room/' + encodeURIComponent(room.id), { credentials: 'same-origin' })
+      .then(r => r.json()).then(d => { if(state.room === room) roomClockSample(t0, Date.now(), d.state?.at); }).catch(() => {});
+  }
   if(state.roomTickN % 2 === 0){
     const st0 = state.room.state || {};
     // Ведущий, который сам отстал (вернулся после обрыва, переподключился), не тянет всех назад:
@@ -4271,7 +4373,7 @@ function roomDriftCheck(){
     if(leader && behind && st0.playing && !videoEl.paused && !state.roomFollowing && Date.now() - (state.roomActAt || 0) > 2500)
       quietSeek(roomExpectedPosition());
     else if(leader && st0.playing && !videoEl.paused && !state.room.buffering && !state.roomFollowing && Date.now() - (state.roomActAt || 0) > 2500)
-      roomSend('tick', { position: videoEl.currentTime });
+      roomSend('tick', { position: videoEl.currentTime, ep: state.curEp });
     else roomSend('hb', {});
   }
   if(!state.room.state || state.roomFollowing) return;
@@ -4307,26 +4409,34 @@ function roomDriftCheck(){
   // Плеер должен идти, а время стоит две проверки подряд - считаем, что грузимся
   if(st.playing && !others && !videoEl.paused && !videoEl.seeking){
     const t = videoEl.currentTime;
-    if(Math.abs(t - (state.roomLastT ?? -1)) < 0.05){ if(++state.roomStuck >= 2) roomSetBuffering(true); }
-    else { state.roomStuck = 0; if(state.room.buffering && videoEl.readyState >= 3) roomSetBuffering(false); }
+    if(Math.abs(t - (state.roomLastT ?? -1)) < 0.05){ if(++state.roomStuck >= 2){ if(!state.room.buffering) roomNoteStall(); roomSetBuffering(true); } }
+    else { state.roomStuck = 0; if(state.room.buffering && roomReadyEnough()) roomSetBuffering(false); }
     state.roomLastT = t;
   } else { state.roomStuck = 0; state.roomLastT = -1; }
-  if(state.room.buffering && videoEl.paused && videoEl.readyState >= 3 && !videoEl.seeking){ roomSetBuffering(false); roomSyncPlayState(); }
+  if(state.room.buffering && videoEl.paused && !videoEl.seeking && roomReadyEnough()){ roomSetBuffering(false); roomSyncPlayState(); }
   // Комната на паузе, а мой плеер играет (потерял событие паузы) - останавливаем
   if(!st.playing && !videoEl.paused && !state.parkTimer && Date.now() - (state.roomActAt || 0) > 2000) roomSyncPlayState();
   // Комната играет, а мой плеер стоит не по моей паузе (заморозка вкладки, браузер остановил) - запускаем
   if(st.playing && !others && !state.room.buffering && videoEl.paused && Date.now() - (state.roomMyPauseAt || 0) > 1500) roomSyncPlayState();
   // Плеер потерял загруженное (вкладку замораживали, поток оборвался) и сам не грузит - перезапускаем поток
   // с общего времени
-  if(st.playing && !others && videoEl.paused && videoEl.readyState < 2 && !videoEl.seeking && state.streams?.length){
+  if(st.playing && !others && videoEl.paused && videoEl.readyState < 2 && !videoEl.seeking && state.streams?.length && streamOk){
     state.roomLowSince = state.roomLowSince || Date.now();
-    if(Date.now() - state.roomLowSince > 8000){
+    if(Date.now() - state.roomLowSince > 8000 && !fragMoving){
       state.roomLowSince = 0;
       state.pendingSeek = roomExpectedPosition();
       startStreamPlayback();
     }
   } else state.roomLowSince = 0;
 
+  // Комната стоит (пауза или ждём загрузки), а мой плеер не на её месте (столкнулись действия, потерялось событие) -
+  // встаю туда заранее, чтобы грузить нужный кусок вместе со всеми, а не догонять после старта. Два замера подряд.
+  // Порог больше щели, которую перескакивает roomNudgeGap (1,5 с), иначе они двигали бы плеер по очереди
+  if((!st.playing || others) && !videoEl.seeking && !state.roomInflight && !state.parkTimer && Date.now() - (state.roomActAt || 0) > 2000
+    && String(state.curEp) === String(st.ep) && !state.roomAwaitSrcAt && !videoEl.ended
+    && Math.abs(videoEl.currentTime - roomExpectedPosition()) > 1.6){
+    if(++state.roomStillOff >= 2){ state.roomStillOff = 0; quietSeek(roomExpectedPosition()); }
+  } else state.roomStillOff = 0;
   if(!st.playing || others || state.room.buffering || videoEl.paused || videoEl.seeking){ roomStopRateFix(base); state.roomDriftHist = []; return; }
   if(leader){ roomStopRateFix(base); return; }
   // Плеер занят (перемотка, мало данных) или только что было действие - не подгоняем
@@ -4335,8 +4445,9 @@ function roomDriftCheck(){
   const raw = videoEl.currentTime - want;
   const now = Date.now();
   // Сильно разошлись - сразу перемотка к ведущему; время на саму перемотку плеер подбирает сам
+  state.roomBigN = Math.abs(raw) > 1.2 ? (state.roomBigN || 0) + 1 : 0;
   if(Math.abs(raw) > 1.2){
-    if(now - (state.roomLastFix || 0) > 3000){
+    if(state.roomBigN >= 2 && now - (state.roomLastFix || 0) > 3000){
       roomStopRateFix(base);
       state.roomLastFix = now;
       state.roomFixCheck = true;
@@ -4349,8 +4460,11 @@ function roomDriftCheck(){
     state.roomFixCheck = false;
     if(Math.abs(raw) < 0.8) state.roomSeekComp = Math.min(0.6, Math.max(0, (state.roomSeekComp ?? 0.2) - raw * 0.6));
   }
-  // Идёт плавная подгонка скоростью - не вмешиваемся, она сама вернёт 1x по таймеру
-  if(state.roomRateTimer) return;
+  // Идёт плавная подгонка скоростью: досрочно заканчиваем, если догнали или перелетели (ведущий подвис)
+  if(state.roomRateTimer){
+    if(Math.abs(raw) < 0.05 || Math.sign(raw) !== state.roomRateSign){ roomStopRateFix(base); state.roomDriftHist = []; state.roomRateCool = now + 2000; }
+    return;
+  }
   // Замер шумит (сеть, такт таймера), поэтому решение по медиане последних 5 замеров
   const hist = state.roomDriftHist = (state.roomDriftHist || []).concat(raw).slice(-5);
   if(hist.length < 3 || now < (state.roomRateCool || 0)) return;
@@ -4358,8 +4472,9 @@ function roomDriftCheck(){
   if(Math.abs(d) <= 0.35) return;
   // Одна плавная подгонка: скорость меняется два раза - на время подгонки и обратно на 1x.
   // Отклонение 3-8%, время = расхождение / отклонение (0,5 с при 5% - 10 с). Звук и картинка не дёргаются.
-  const k = Math.min(0.08, Math.max(0.03, Math.abs(d) / 8));
+  const k = Math.min(0.06, Math.max(0.03, Math.abs(d) / 8));
   const ms = Math.abs(d) / (k * base) * 1000;
+  state.roomRateSign = Math.sign(d);
   roomSetRate(base * (d > 0 ? 1 - k : 1 + k));
   state.roomRateTimer = setTimeout(() => {
     state.roomRateTimer = null;
@@ -4378,7 +4493,9 @@ function roomStopRateFix(base){
 // Вернулся на вкладку (после внешнего плеера, сворачивания) - сразу к общему времени
 document.addEventListener('resume', () => document.dispatchEvent(new Event('visibilitychange')));
 document.addEventListener('visibilitychange', () => {
-  if(document.hidden || !state.room) return;
+  if(!state.room) return;
+  if(document.hidden){ if(videoEl.muted || videoEl.paused || state.parkTimer) roomSetAway(true); return; }
+  if(!state.parkTimer) roomSetAway(false);
   state.room.lastMsg = Date.now();
   roomSend('hb', {});
   const want = roomExpectedPosition();
@@ -4407,6 +4524,7 @@ const roomActive = () => state.room && !state.roomFollowing && state.tab === 'de
 videoEl.addEventListener('play', () => {
   if(quietTake('play') || !roomActive()) return;
   state.roomActAt = Date.now();
+  state.room.waitNote = ''; state.room.autoPaused = null;
   roomLocalState({ playing: true, position: videoEl.currentTime });
   roomSend('play', roomPlaybackFields());
 });
@@ -4416,21 +4534,31 @@ videoEl.addEventListener('pause', () => {
   const at = Date.now(), pos = videoEl.currentTime;
   state.roomMyPauseAt = at;
   // Отправка с задержкой: если вкладку в это время свернули или заморозили, это не настоящая пауза
-  setTimeout(() => {
+  const timer = state.roomPauseTimer = setTimeout(() => {
+    if(state.roomPauseTimer === timer) state.roomPauseTimer = null;
     if(!state.room || document.hidden || (state.roomFrozeAt || 0) >= at - 100 || Date.now() - at > 3000) return;
     if(!videoEl.paused) return;
     state.roomActAt = Date.now();
+    state.room.waitNote = ''; state.room.autoPaused = null;
     roomLocalState({ playing: false, position: pos });
     roomSend('pause', { ...roomPlaybackFields(), position: pos });
   }, 300);
 });
+['pointerdown', 'pointerup', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, () => { state.userActAt = Date.now(); }, true));
 videoEl.addEventListener('seeking', () => {
   if(quietTake('seeked') || !roomActive()) return;
+  // Перемотки плеера (hls.js перепрыгнул щель, подтолкнул) не становятся общей позицией - только по действию человека.
+  // На паузе hls.js щели не прыгает, а свои сдвиги тихие: перемотку с медиаклавиш и системного плеера шлём
+  if(!videoEl.paused && Date.now() - (state.userActAt || 0) > 1500) return;
   if(state.room.state && Math.abs(videoEl.currentTime - roomExpectedPosition()) < 1) return;
   state.roomActAt = Date.now();
   roomLocalState({ position: videoEl.currentTime });
-  roomSend('seek', { ...roomPlaybackFields(), playing: state.room.state?.playing ?? !videoEl.paused });
-  setTimeout(() => { if(state.room && videoEl.seeking && videoEl.readyState < 3) roomSetBuffering(true); }, 300);
+  clearTimeout(state.roomSeekTimer);
+  state.roomSeekTimer = setTimeout(() => {
+    if(!state.room) return;
+    roomSend('seek', { ...roomPlaybackFields(), playing: state.room.state?.playing ?? !videoEl.paused });
+    if(videoEl.seeking && videoEl.readyState < 3) roomSetBuffering(true);
+  }, 150);
 });
 videoEl.addEventListener('ratechange', () => { if(!quietTake('ratechange') && roomActive()) roomSend('rate', { rate: videoEl.playbackRate }); });
 // Подстройка скорости для синхронизации не показывается на кнопке скорости
@@ -4440,11 +4568,17 @@ videoEl.addEventListener('ratechange', () => {
 videoEl.addEventListener('waiting', () => {
   if(!state.room || videoEl.paused) return;
   clearTimeout(state.roomWaitTimer);
-  state.roomWaitTimer = setTimeout(() => { if(state.room && !videoEl.paused && videoEl.readyState < 3) roomSetBuffering(true); }, 1200);
+  state.roomWaitTimer = setTimeout(() => { if(state.room && !videoEl.paused && videoEl.readyState < 3){ if(!state.room.buffering) roomNoteStall(); roomSetBuffering(true); } }, 1200);
 });
-videoEl.addEventListener('playing', () => { clearTimeout(state.roomWaitTimer); if(state.room && !state.roomFollowing) roomSetBuffering(false); });
-// Видео догрузилось, пока стоит на паузе (ждём других, перемотка) - я готов
-videoEl.addEventListener('canplay', () => { if(state.room && state.room.buffering && !state.roomFollowing) { roomSetBuffering(false); roomSyncPlayState(); } });
+videoEl.addEventListener('playing', () => {
+  clearTimeout(state.roomWaitTimer);
+  if(!state.room || state.roomFollowing) return;
+  if(roomReadyEnough()) roomSetBuffering(false);
+  // Комната ждёт меня, а запас ещё не набран: стою вместе со всеми, иначе уйду вперёд и потом откачусь назад
+  else if(state.room.buffering) roomSyncPlayState();
+});
+// Видео догрузилось, пока стоит на паузе (ждём других, перемотка) - я готов, если набран запас
+videoEl.addEventListener('canplay', () => { if(state.room && state.room.buffering && !state.roomFollowing && roomReadyEnough()) { roomSetBuffering(false); roomSyncPlayState(); } });
 {
   const origPlayEpisode = playEpisode;
   playEpisode = async function(ep){
