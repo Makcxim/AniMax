@@ -1455,6 +1455,11 @@ function showTab(tab, fromHash=false){
     }
   }
   if(tab === 'home' && !state.home) loadHome();
+  else if(tab === 'home' && !state.me?.guest){
+    // Что начал смотреть после загрузки главной, сразу видно в "Продолжить"
+    state.home.continue = Object.values(state.data.history).sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 20);
+    renderHome();
+  }
   if(tab === 'social' && !state.social) loadSocial(false);
   if(tab === 'shiki' && !state.shikiList) loadShikiList(false);
   if(tab === 'favorites') renderFavorites();
@@ -2265,6 +2270,7 @@ const PARK_MS = 15 * 60 * 1000;
 function parkPlayback(){
   if(!state.hls && !videoEl.currentSrc) return;
   if(state.parkTimer) return;
+  saveProgress(false);
   videoEl.pause();
   state.parkTimer = setTimeout(() => { state.parkTimer = null; stopPlayback(); }, PARK_MS);
   if(state.room) roomSetAway(true);
@@ -2955,6 +2961,7 @@ function renderIframe(){
 }
 
 function stopPlayback(){
+  saveProgress(false);
   // load() сбрасывает скорость и выкидывает поставленные в очередь события плеера - в комнату это не уходит
   if(typeof roomQuiet !== 'undefined'){
     roomQuiet.pause = roomQuiet.play = roomQuiet.ratechange = 0;
@@ -3858,18 +3865,29 @@ function updateTimelineHover(clientX){
 
 function startProgressSaver(){
   clearInterval(state.progressTimer);
-  state.progressTimer = setInterval(() => {
-    if(!videoEl.paused && videoEl.currentTime > 3) saveProgress(false);
-  }, 10000);
+  state.progressTimer = setInterval(() => { if(!videoEl.paused) saveProgress(false); }, 10000);
 }
+// Позиция пишется раз в 10 с, а ещё на паузе и при уходе со страницы: короткий просмотр тоже попадает в "Продолжить".
+// progressDirty - после прошлой записи видео шло: открыть серию и не смотреть - не просмотр
+videoEl.addEventListener('timeupdate', () => { if(!videoEl.paused && !videoEl.seeking) state.progressDirty = true; });
+videoEl.addEventListener('pause', () => saveProgress(false));
+window.addEventListener('pagehide', () => saveProgress(false));
+document.addEventListener('visibilitychange', () => { if(document.hidden) saveProgress(false); });
 async function saveProgress(forceWatched){
   if(!state.anime || !state.curEp) return;
   const dur = videoEl.duration || 0;
   const cur = videoEl.currentTime || 0;
+  if(!forceWatched && (!state.progressDirty || cur <= 3 || state.streamEp !== state.curEp)) return;
+  state.progressDirty = false;
+  // Сначала у себя: главная рисует "Продолжить" сразу, не дожидаясь ответа сервера
+  state.data.history[String(state.anime.id)] = {
+    id: state.anime.id, title: state.anime.russian || state.anime.name,
+    poster: state.anime.poster, ep: state.curEp, time: cur, duration: dur, updated: Date.now()/1000
+  };
   const markW = forceWatched || (dur > 0 && cur / dur >= 0.85);
   try{
     await apiFetch('/data/progress', {
-      method:'POST',
+      method:'POST', keepalive: true,
       body: JSON.stringify({
         id: state.anime.id,
         title: state.anime.russian || state.anime.name,
@@ -3881,10 +3899,6 @@ async function saveProgress(forceWatched){
         mark_watched: markW
       })
     });
-    state.data.history[String(state.anime.id)] = {
-      id: state.anime.id, title: state.anime.russian || state.anime.name,
-      poster: state.anime.poster, ep: state.curEp, time: cur, duration: dur, updated: Date.now()/1000
-    };
     if(markW){
       const arr = new Set((state.data.watched[String(state.anime.id)] || []).map(String));
       arr.add(String(state.curEp));
@@ -4076,6 +4090,8 @@ function joinRoom(id){
 }
 function leaveRoom(silent=false){
   if(!state.room) return;
+  // Кнопка "Выйти" - выход сразу; обрыв связи и F5 сервер выходом не считает, ждёт возвращения 25 с
+  if(!silent) roomSend('leave', { bye: true });
   state.room.es?.close();
   clearInterval(state.roomDriftTimer);
   roomStopRateFix(state.room.state?.rate || 1);
@@ -4191,8 +4207,8 @@ function handleRoomMsg(m){
     if(Math.abs((videoEl.currentTime || 0) - want) > 1) quietSeek(want + (st.playing ? (state.roomSeekComp ?? 0.2) : 0));
     if(st.rate && videoEl.playbackRate !== st.rate){ roomQuiet.ratechange++; videoEl.playbackRate = st.rate; }
   }
-  if(m.type === 'join' && m.from !== roomMemberId()) toast(`${m.name} в комнате`);
-  if(m.type === 'leave') toast(`${m.name} вышел`);
+  if(m.type === 'join' && !m.back && m.from !== roomMemberId()) toast(`${m.name} в комнате`);
+  if(m.type === 'leave' && m.from !== roomMemberId()) toast(`${m.name} вышел`);
   roomSyncPlayState();
   renderRoomBar();
 }
@@ -4227,7 +4243,7 @@ function roomAhead(){
 // хватит кадров
 function roomReadyEnough(){
   if(videoEl.readyState < 3) return false;
-  if(!(state.room?.members || []).some(x => x.id !== roomMemberId() && !x.away)) return true;
+  if(!(state.room?.members || []).some(x => x.id !== roomMemberId() && !x.away && !x.offline)) return true;
   const ahead = roomAhead(), dur = videoEl.duration || 0;
   if(dur && videoEl.currentTime + ahead >= dur - 0.5) return true;
   if(Date.now() - (state.roomLastStall || 0) > 120000) state.roomNeedAhead = 5;
@@ -4245,7 +4261,8 @@ function roomSetBuffering(on){
   if(!state.room || state.room.buffering === on) return;
   if(on && Date.now() < (state.roomNoBufferUntil || 0)) return;
   state.room.buffering = on;
-  roomSend('buffer', { buffering: on });
+  // away и failed - вместе с флагом: после F5 сервер помнит прежние
+  roomSend('buffer', { buffering: on, away: !!state.roomAway, failed: !!state.roomFailed });
   renderRoomBar();
 }
 
@@ -4287,7 +4304,7 @@ function roomSetRate(r){ if(Math.abs(videoEl.playbackRate - r) > 0.001){ roomQui
 // Ведущий - хозяин комнаты, пока он на месте и не грузится; иначе первый готовый участник
 function roomLeaderId(){
   if(state.room && 'leader' in state.room) return state.room.leader;
-  const ready = (state.room?.members || []).filter(x => !x.buffering && !x.failed && !x.away);
+  const ready = (state.room?.members || []).filter(x => !x.buffering && !x.failed && !x.away && !x.offline);
   return (ready.find(x => x.id === state.room.host) || ready[0] || {}).id;
 }
 // Сколько участник молчит (нет его запросов), по данным сервера с поправкой на возраст списка
@@ -4297,7 +4314,7 @@ function roomIsLeader(){ return !state.room || roomLeaderId() === roomMemberId()
 // иначе временный ведущий успевал перемотать всех, пока хозяин загружался
 function roomDecides(){
   if(!state.room) return true;
-  const hostHere = (state.room.members || []).some(x => x.id === state.room.host && !x.failed && !x.away && roomQuietFor(x) < 6);
+  const hostHere = (state.room.members || []).some(x => x.id === state.room.host && !x.failed && !x.away && !x.offline && roomQuietFor(x) < 6);
   return hostHere ? state.room.host === roomMemberId() : roomIsLeader();
 }
 
@@ -4306,7 +4323,7 @@ function roomDecides(){
 function roomLaggers(){
   if(!state.room || Date.now() - (state.room.lastMsg || 0) > 4000) return [];  // сам не на связи - не сужу
   const me = roomMemberId(), ign = state.room.ignore || new Set();
-  return (state.room.members || []).filter(x => x.id !== me && !ign.has(x.id) && !x.away
+  return (state.room.members || []).filter(x => x.id !== me && !ign.has(x.id) && !x.away && !x.offline
     && roomQuietFor(x) > 6 && roomQuietFor(x) < 30);
 }
 function roomStopWaiting(){
@@ -4319,8 +4336,8 @@ function roomStopWaiting(){
 // участник замолчал целиком, ведущий ставит комнату на паузу и ждёт его.
 function roomDriftCheck(){
   if(!state.room) return;
-  const deadAfter = (state.room.members || []).length > 1 ? 7000 : 20000;
-  if(Date.now() - (state.room.lastMsg || 0) > deadAfter){ state.room.lastMsg = Date.now(); roomReconnect(); return; }
+  // Сервер шлёт хотя бы пинг раз в 3 с, даже если остальные молчат: 10 с тишины - поток мёртв
+  if(Date.now() - (state.room.lastMsg || 0) > 10000){ state.room.lastMsg = Date.now(); roomReconnect(); return; }
   // Сам застрял в загрузке дольше 15 с - не держим остальных, догоню перемоткой
   if(state.room.buffering){
     state.roomBufSince = state.roomBufSince || Date.now();
@@ -4512,7 +4529,7 @@ function renderRoomBar(note=''){
   const waiting = members.filter(x => x.buffering).map(x => x.id === me ? 'тебя' : x.name);
   if(!note && state.room.waitNote && !state.room.state?.playing) note = state.room.waitNote;
   bar.innerHTML = `<span>👥</span>${members.map(x => `<span class="room-chip${x.buffering ? ' wait' : ''}${x.id === me ? ' me' : ''}">
-      ${x.buffering || lagIds.has(x.id) ? '⏳' : '✓'} ${esc(x.name)}</span>`).join('')}
+      ${x.offline ? '↻' : x.buffering || lagIds.has(x.id) ? '⏳' : '✓'} ${esc(x.name)}</span>`).join('')}
     ${note ? `<span class="room-wait">${esc(note)}</span>` : (waiting.length && state.room.state?.playing ? `<span class="room-wait">Ждём ${esc(waiting.join(', '))}…</span>` : '')}
     ${lagIds.size && roomIsLeader() ? '<button type="button" onclick="roomStopWaiting()">Не ждать</button>' : ''}
     <button type="button" onclick="roomButton()">Ссылка</button><button type="button" onclick="leaveRoom()">Выйти</button>`;

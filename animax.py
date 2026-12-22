@@ -94,6 +94,8 @@ _route_lock = threading.Lock()
 _domain_routes = {}  # domain -> (via, expires_ts)
 
 _data_lock = threading.Lock()
+# Прочитать, поправить и записать data.json - одним действием: иначе два запроса сразу затирают правки друг друга
+_edit_lock = threading.Lock()
 
 
 def load_or_create_secret() -> bytes:
@@ -1293,12 +1295,13 @@ def watch_stream(src: str, shiki_id: str, ep: str, voice: str) -> dict:
 
 
 def watch_report(src: str, ok: bool) -> None:
-    d = load_data()
-    st = d.setdefault("source_stats", {}).setdefault(src, {"ok": 0, "fail": 0})
-    st["ok" if ok else "fail"] += 1
-    if ok:
-        st["last_ok"] = int(time.time())
-    save_data(d)
+    with _edit_lock:
+        d = load_data()
+        st = d.setdefault("source_stats", {}).setdefault(src, {"ok": 0, "fail": 0})
+        st["ok" if ok else "fail"] += 1
+        if ok:
+            st["last_ok"] = int(time.time())
+        save_data(d)
 
 
 # --- Главная и друзья с Shikimori ---
@@ -1422,6 +1425,7 @@ def social_feed() -> dict:
 # настройки владельца он не может. Комната живёт 6 часов без событий.
 
 ROOM_TTL = 6 * 3600
+LEAVE_GRACE = 25  # столько секунд после обрыва связи участник ещё считается в комнате
 _rooms = {}
 _rooms_lock = threading.Lock()
 _rooms_saved_at = 0.0
@@ -1474,7 +1478,7 @@ def rooms_load() -> None:
 
 def _member_waited(v: dict, now: float) -> bool:
     """Участник, загрузку которого ждёт комната: грузится меньше 30 с, на месте и не отошёл."""
-    return (bool(v.get("buffering")) and not v.get("away") and now - v["seen"] < 60
+    return (bool(v.get("buffering")) and not v.get("away") and not v.get("gone") and now - v["seen"] < 60
             and now - (v.get("bsince") or now) < 30)
 
 
@@ -1499,7 +1503,8 @@ def _room_public(room: dict) -> dict:
         st["position"] = st.get("position", 0) + (now - st["at"]) * st.get("rate", 1)
     st["at"] = now
     members = [{"id": k, "name": v["name"], "buffering": _member_waited(v, now), "failed": bool(v.get("failed")),
-                "away": bool(v.get("away")), "quiet": round(now - v.get("last_post", v["seen"]), 1)}
+                "away": bool(v.get("away")), "offline": bool(v.get("gone")),
+                "quiet": round(now - v.get("last_post", v["seen"]), 1)}
                for k, v in room["members"].items() if now - v["seen"] < 60]
     return {"id": room["id"], "state": st, "members": members, "host": room["host"], "leader": _room_leader(room, now)}
 
@@ -1549,7 +1554,8 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
         buffering = bool(event.get("buffering")) if kind == "buffer" else prev.get("buffering", False)
         # Ушедший не возвращается в список "призраком" через собственное событие leave
         if kind == "leave":
-            if (room["members"].get(member) or {}).get("conns", 0) <= 0:
+            # bye - нажал "Выйти": уходит сразу, даже если его поток ещё не закрылся
+            if event.get("bye") or (room["members"].get(member) or {}).get("conns", 0) <= 0:
                 room["members"].pop(member, None)
         elif member not in room["members"]:
             pass
@@ -1603,6 +1609,8 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
         pub = _room_public(room)
         out = {"type": kind, "from": member, "name": name, "state": pub["state"], "members": pub["members"],
                "host": pub["host"], "leader": pub["leader"], "text": str(event.get("text") or "")[:500]}
+        if event.get("back"):
+            out["back"] = True
         for q in room["subs"]:
             q.append(out)
         room["cond"].notify_all()
@@ -1611,8 +1619,24 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
     return out
 
 
+def _room_leave_later(room: dict, rid: str, member: str, name: str, gone: float) -> None:
+    """Соединение закрылось: обрыв связи и F5 - не выход. Вышел, если не вернулся за LEAVE_GRACE секунд."""
+    def check():
+        with room["cond"]:
+            m = room["members"].get(member)
+            if not m or m.get("gone") != gone:
+                return
+        try:
+            room_event(rid, member, name, {"type": "leave"})
+        except LookupError:
+            pass
+    timer = threading.Timer(LEAVE_GRACE, check)
+    timer.daemon = True
+    timer.start()
+
+
 def room_stream(handler, rid: str, member: str, name: str, key: str = "") -> None:
-    """Держит соединение и отдаёт события комнаты как text/event-stream, пинг раз в 15 с."""
+    """Держит соединение и отдаёт события комнаты как text/event-stream, пинг после 3 с тишины."""
     room = room_get(rid)
     if not room:
         handler._send_json({"error": "комнаты нет или она закрыта"}, 404)
@@ -1624,8 +1648,10 @@ def room_stream(handler, rid: str, member: str, name: str, key: str = "") -> Non
         if key and key == room.get("host_key") and handler._session() == "owner":
             room["host"] = member
         prev = room["members"].get(member) or {}
+        back = "gen" in prev  # уже был в комнате: переподключение, а не вход
+        gen = prev.get("gen") or object()
         room["members"][member] = {**prev, "name": name, "seen": time.time(), "buffering": prev.get("buffering", False),
-                                   "conns": prev.get("conns", 0) + 1}
+                                   "conns": prev.get("conns", 0) + 1, "gen": gen, "gone": None}
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
     handler.send_header("Cache-Control", "no-store")
@@ -1640,23 +1666,26 @@ def room_stream(handler, rid: str, member: str, name: str, key: str = "") -> Non
     try:
         pub = _room_public(room)
         send({"type": "hello", "state": pub["state"], "members": pub["members"], "host": pub["host"], "leader": pub["leader"]})
-        room_event(rid, member, name, {"type": "join"})
+        room_event(rid, member, name, {"type": "join", "back": back})
+        sent_at = time.time()
         while True:
             with room["cond"]:
                 if not q:
-                    room["cond"].wait(15)
+                    room["cond"].wait(3)
                 items, q[:] = list(q), []
                 if member in room["members"]:
                     room["members"][member]["seen"] = time.time()
-            if not items:
-                # Пинг событием, а не комментарием: по нему клиент понимает, что поток жив
-                send({"type": "ping"})
-                continue
             for item in items:
                 if item is None:
                     return
                 if item.get("from") != member or item.get("type") in ("join", "leave"):
                     send(item)
+                    sent_at = time.time()
+            # Пинг событием, а не комментарием: по нему клиент понимает, что поток жив. Считается от последней отправки,
+            # а не от пустой очереди: её будит и собственный пульс участника, который ему не отправляется
+            if time.time() - sent_at >= 3:
+                send({"type": "ping"})
+                sent_at = time.time()
     except (BrokenPipeError, ConnectionResetError, OSError):
         pass
     finally:
@@ -1665,14 +1694,14 @@ def room_stream(handler, rid: str, member: str, name: str, key: str = "") -> Non
             # то есть чужую пустую очередь, и другой участник переставал получать события
             room["subs"][:] = [x for x in room["subs"] if x is not q]
             m = room["members"].get(member)
-            if m:
+            gone = None
+            # gen другой - вышел по кнопке и вошёл снова, этот поток к новому входу не относится
+            if m and m.get("gen") is gen:
                 m["conns"] = max(0, m.get("conns", 1) - 1)
-            gone = not m or m["conns"] <= 0
+                if m["conns"] <= 0:
+                    gone = m["gone"] = time.time()
         if gone:
-            try:
-                room_event(rid, member, name, {"type": "leave"})
-            except LookupError:
-                pass
+            _room_leave_later(room, rid, member, name, gone)
 
 
 rooms_load()
@@ -2028,14 +2057,18 @@ class AnimeHandler(BaseHTTPRequestHandler):
         if self._is_guest() and rel != "/api/watch/report":
             self._send_json({"error": "Гость не может это менять"}, 403)
             return
-        d = load_data()
-
         if rel == "/api/watch/report":
             src = str(body.get("src") or "")
             if src in SOURCES:
                 watch_report(src, bool(body.get("ok")))
             self._send_json({"ok": True, "order": source_order()})
             return
+
+        with _edit_lock:
+            self._post_data(rel, body)
+
+    def _post_data(self, rel: str, body: dict):
+        d = load_data()
 
         if rel == "/api/data/progress":
             aid = str(body.get("id") or "")

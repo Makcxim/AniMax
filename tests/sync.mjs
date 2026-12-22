@@ -61,7 +61,8 @@ function bootScript(name, o) {
   try{ if(!sessionStorage.getItem('__booted')){ sessionStorage.setItem('__booted','1');
     if(C.member) sessionStorage.setItem('anime_member',C.member);
     localStorage.setItem('anime_guest_name',C.name); localStorage.setItem('anime_auto_skip',C.autoSkip?'1':'0');
-    localStorage.setItem('anime_auto_next',C.autoNext?'1':'0'); } }catch(e){}
+    localStorage.setItem('anime_auto_next',C.autoNext?'1':'0');
+    if(${JSON.stringify(process.env.QUALITY || '')}) localStorage.setItem('anime_def_quality',${JSON.stringify(process.env.QUALITY || '')}); } }catch(e){}
   window.prompt=()=>C.name;
   if(!C.unmuted){ HTMLMediaElement.prototype._p=HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play=function(){ this.muted=true; return this._p() }; }
@@ -227,13 +228,16 @@ const setSkips = (X, arr, auto) => X.ev(`state.skips=${JSON.stringify(arr)}; ren
 const quietShift = (X, dt) => X.ev(`(()=>{ const t=videoEl.currentTime+(${dt}); state.roomQuietSeekTo=t; state.roomQuietSeekAt=Date.now(); videoEl.currentTime=t; return 1 })()`);
 async function tickers(parts, since) { const r = []; for (const X of parts) if (nk(await postlog(X, since), 'tick') > 0) r.push(X.name); return r; }
 
+// Состояние плеера для разбора, если видео не загрузилось
+const PLAYER = `JSON.stringify({rs:videoEl.readyState,t:videoEl.currentTime,sk:videoEl.seeking,p:videoEl.paused,src:state.activeSource,ns:(state.streams||[]).length,rb:document.getElementById('routeBadge').textContent,anime:!!state.anime,b:[...Array(videoEl.buffered.length).keys()].map(i=>[videoEl.buffered.start(i),videoEl.buffered.end(i)]),hs:state.hls&&state.hls.streamController&&state.hls.streamController.state,fl:state.loadingFrag&&[state.loadingFrag.sn,state.loadingFrag.stats.loaded],toast:window.__toasts.slice(-3).map(x=>x[1])})`;
+
 // ---------- сцена: A создаёт комнату на аниме 52991 серии 5 с позиции ~300 с, остальные входят по ссылке ----------
 async function scene(withNames = ['B'], o = {}) {
   const sc = { o };
   const A = sc.A = await open('A', BASE, o.A || {});
   if (!await waitFor(A, `typeof openAnime==='function' && !!state.me && !!state.data`, 60000)) throw new Error('A: страница не загрузилась');
   await A.ev(`openAnime('${ANIME}','${EP}'); 1`);
-  if (!await waitFor(A, `videoEl.readyState >= 3`, 90000)) throw new Error('A: видео не загрузилось за 90 с');
+  if (!await waitFor(A, `videoEl.readyState >= 3`, 90000)) throw new Error('A: видео не загрузилось за 90 с ' + await A.ev(PLAYER));
   await A.ev(`state.userActAt = Date.now(); videoEl.currentTime = 300; videoEl.play(); 1`);
   await sleep(2000);
   await A.ev(`navigator.clipboard.writeText = async () => {}; roomButton(); 1`);
@@ -944,6 +948,36 @@ def(93, 'хозяин в новой вкладке: после ухода ста
   const off = st.t - (pA + (Date.now() - tc) / 1000);
   return V(`member A ${idA}, A2 ${id2}; первый tick от A2 через ${tTick === null ? 'нет (10 с)' : sec(tTick) + ' с'}; ведущий у A2 ${leader === id2 ? 'A2' : leader === idA ? 'A' : String(leader)}; A2 на паузе ${st.p}, отклонение от хода A ${fx(off, 1)} с`,
     [['member разные', !!id2 && id2 !== idA], ['tick от A2 за 10 с', tTick !== null], ['ведущий A2', leader === id2], ['A2 играет, |отклонение|<1', !st.p && Math.abs(off) < 1]]);
+}, { t: 150000 });
+// --- Ложные выходы: обрыв связи - не выход ---
+const exits = async (X, since) => { const t = (await toasts(X, since)).map((e) => e[1]); return { out: t.filter((x) => /вышел/.test(x)).length, in: t.filter((x) => /в комнате/.test(x)).length }; };
+def(94, 'поток комнаты у B рвётся 3 раза: никто не "вышел"', async () => {
+  const sc = await scene(['B', 'C']); const { A, B, C } = sc; const t0 = Date.now(); let seen = 0;
+  for (let i = 0; i < 3; i++) {
+    await B.ev('state.room.es.close(); 1');
+    for (let k = 0; k < 14; k++) { await sleep(1000); if (await A.ev(`(state.room.members||[]).some(m=>m.offline)`) === true) seen++; }
+  }
+  const a = await exits(A, t0), c = await exits(C, t0), d = await delta([A, B, C]);
+  const pa = pauseRuns(await samples(A, t0)), n = Number(await A.ev('state.room.members.length'));
+  return V(`тосты "вышел" A ${a.out}, C ${c.out}; "в комнате" A ${a.in}, C ${c.in}; обрыв виден у A ${seen} с; участников ${n}; пауза A ${sec(pa.total)} с; Δ ${fx(d.d)} с`,
+    [['нет "вышел"', a.out + c.out === 0], ['нет повторных "в комнате"', a.in + c.in === 0], ['трое в списке', n === 3], ['A не ждал', pa.total < 1500], ['Δ<1.5', d.d < 1.5]]);
+}, { t: 180000 });
+def(95, '"вышел" один раз: по кнопке сразу, после закрытия вкладки через ~25 с', async () => {
+  const sc = await scene(['B', 'C']); const { A, B, C } = sc; const t0 = Date.now();
+  await B.ev('leaveRoom(); 1'); await sleep(3000); const btn = await exits(A, t0);
+  const t1 = Date.now(); await closeTab(C); await sleep(12000); const early = await exits(A, t1);
+  await sleep(24000); const late = await exits(A, t1);
+  const n = Number(await A.ev('state.room.members.length')), p = pauseRuns(await samples(A, t0));
+  return V(`кнопка: "вышел" ${btn.out} за 3 с; закрытая вкладка: ${early.out} за 12 с, ${late.out} за 36 с; в списке ${n}; пауза A ${sec(p.total)} с`,
+    [['кнопка - 1', btn.out === 1], ['вкладка: не сразу', early.out === 0], ['вкладка: 1', late.out === 1], ['в списке один A', n === 1], ['A не ждал', p.total < 1500]]);
+}, { t: 170000 });
+def(96, 'друг молчит (свёрнутая вкладка): A не переподключается', async () => {
+  const sc = await scene(['B']); const { A, B } = sc;
+  await A.ev(`window.__rj = 0; joinRoom = ((f) => function () { window.__rj++; return f.apply(this, arguments); })(joinRoom); 1`);
+  const t0 = Date.now(); await B.ev('roomSetAway(true); clearInterval(state.roomDriftTimer); 1'); await sleep(40000);
+  const rj = Number(await A.ev('window.__rj')), a = await exits(A, t0), p = pauseRuns(await samples(A, t0));
+  return V(`за 40 с тишины: переподключений A ${rj}; "вышел" ${a.out}; пауза A ${sec(p.total)} с`,
+    [['A не переподключался', rj === 0], ['нет "вышел"', a.out === 0], ['A не ждал', p.total < 1500]]);
 }, { t: 150000 });
 
 // ---------- запуск ----------
