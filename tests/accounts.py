@@ -374,6 +374,23 @@ call("POST", "/data/watched", A, {"id": "1", "ep": "6", "watched": False})
 ok("сняли отметку с неё самой - не отправляется", until(lambda: "1" not in m.shiki_auth()["pending"]["owner"]))
 FAIL["down"] = False
 
+# Одно соединение на много запросов, как у Caddy: отказ не должен портить следующий запрос, он может быть чужим
+def after_refusal(path, headers, body):
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+    c.request("POST", "/anime/api" + path, body, {"Content-Type": "application/json", **headers})
+    first = c.getresponse()
+    first.read()
+    c.request("GET", "/anime/api/me", headers={"Cookie": A})
+    second = c.getresponse()
+    second.read()
+    return first.status, second.status
+
+
+long = json.dumps({"id": "1", "text": "x" * 500})
+got = [after_refusal("/data/progress", {}, long), after_refusal("/logout", {}, long), after_refusal("/room/nope/event", {"Cookie": old}, long),
+       after_refusal("/login", {}, "не json".encode()), after_refusal("/data/progress", {"Cookie": A}, "{битый".encode())]
+ok(f"после отказа соединение исправно {got}", all(b == 200 for _, b in got))
+
 print(f"\nИтого: {sum(res)} из {len(res)}")
 sys.stdout.flush()
 shutil.rmtree(DATA, ignore_errors=True)

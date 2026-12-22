@@ -2390,11 +2390,11 @@ class AnimeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _read_json_body(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > 2_000_000:
+        try:
+            body = json.loads(self._raw_body.decode("utf-8")) if self._raw_body else {}
+        except ValueError:
             return {}
-        raw = self.rfile.read(length)
-        return json.loads(raw.decode("utf-8"))
+        return body if isinstance(body, dict) else {}
 
     def _session(self):
         """OWNER - хозяин, ник в нижнем регистре - друг со своим логином, ("guest", room_id) - гость комнаты,
@@ -2590,6 +2590,12 @@ class AnimeHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "not found"}, 404)
 
     def do_POST(self):
+        # Тело дочитывается всегда, даже если ответом будет отказ: соединение от Caddy общее, и остаток тела
+        # пришёлся бы на начало следующего, возможно чужого, запроса
+        length = int(self.headers.get("Content-Length") or 0)
+        self._raw_body = self.rfile.read(length) if 0 < length <= 2_000_000 else b""
+        if length > 2_000_000:
+            self.close_connection = True
         parsed = urllib.parse.urlsplit(self.path)
         rel = self._strip_prefix(parsed.path)
 
