@@ -636,7 +636,7 @@ def shiki_franchise(shiki_id: str, user: str = OWNER) -> dict:
     return {"items": items}
 
 def shiki_anime_detail(shiki_id: str) -> dict:
-    a = shiki_get(f"/api/animes/{urllib.parse.quote(str(shiki_id))}", 3600)
+    a = shiki_anime(shiki_id)
     img = (a.get("image") or {}).get("original") or ""
     if img.startswith("/"):
         img = SHIKI_BASE + img
@@ -1646,6 +1646,35 @@ def shiki_card(a: dict) -> dict:
             "status": a.get("status") or "", "episodes": a.get("episodes") or 0, "episodes_aired": a.get("episodes_aired") or 0}
 
 
+def shiki_hidden(ids: list) -> list:
+    """Аниме, которые Shikimori прячет как цензурные: обычный запрос отвечает 404, GraphQL отдаёт (без постера)."""
+    rows = shiki_graphql('{animes(ids:"%s",limit:50,censored:false){id name russian score airedOn{date} kind status episodes '
+                         'episodesAired description poster{mainUrl}}}' % ",".join(ids))["animes"]
+    return [{"id": int(a["id"]), "name": a.get("name"), "russian": a.get("russian"), "score": str(a.get("score") or ""),
+             "aired_on": (a.get("airedOn") or {}).get("date"), "kind": a.get("kind"), "status": a.get("status"),
+             "episodes": a.get("episodes") or 0, "episodes_aired": a.get("episodesAired") or 0, "description": a.get("description"),
+             "image": {"original": (a.get("poster") or {}).get("mainUrl") or ""}} for a in rows]
+
+
+def shiki_anime(anime_id: str) -> dict:
+    path = f"/api/animes/{urllib.parse.quote(str(anime_id))}"
+    try:
+        return shiki_get(path, 3600)
+    except ConnectionError as e:
+        rows = shiki_hidden([str(anime_id)]) if "HTTP 404" in str(e) and str(anime_id).isdecimal() else []
+        if not rows:
+            raise
+        _shiki_cache[path] = (rows[0], time.time() + 3600)
+        return rows[0]
+
+
+def shiki_cards(ids: list) -> list:
+    rows = shiki_get(f"/api/animes?ids={','.join(ids)}&limit=50", 600)
+    known = {str(a["id"]) for a in rows}
+    rest = [i for i in ids if i not in known]
+    return [shiki_card(a) for a in rows + (shiki_hidden(rest) if rest else [])]
+
+
 def shiki_user(nick: str) -> dict:
     return shiki_get(f"/api/users/{urllib.parse.quote(nick)}?is_nickname=1", 86400)
 
@@ -1912,7 +1941,11 @@ def shiki_rate_set(user: str, anime_id: str, fields) -> dict:
         res = {}
     elif cur:
         res = shiki_call(user, "PATCH", f"/api/v2/user_rates/{cur['id']}", json={"user_rate": fields})
+    elif fields == {"score": 0}:
+        res = {}
     else:
+        if "score" in fields:
+            fields = {"status": "completed", **fields}  # оценили то, чего в списке нет, - значит, посмотрели
         res = shiki_call(user, "POST", "/api/v2/user_rates", json={"user_rate": {
             **fields, "user_id": shiki_token(user)["id"], "target_id": int(anime_id), "target_type": "Anime"}})
     # Ленты со списками устарели: следующий запрос соберёт их заново
@@ -1921,7 +1954,7 @@ def shiki_rate_set(user: str, anime_id: str, fields) -> dict:
     for key, hit in list(_feeds.items()):
         if key.startswith(("home:", "list:", "social:")):
             hit["at"] = 0
-    return {"status": (res or {}).get("status") or "", "episodes": (res or {}).get("episodes") or 0}
+    return {"status": (res or {}).get("status") or "", "episodes": (res or {}).get("episodes") or 0, "score": (res or {}).get("score") or 0}
 
 
 def shiki_push(user: str, anime_id: str, ep: str) -> None:
@@ -1957,7 +1990,7 @@ def _push_one(user: str, anime_id: str, ep: int) -> None:
     """Счётчик серий на Shikimori двигается только вперёд, законченное не трогается."""
     if (load_data(user).get("settings") or {}).get("shiki_sync") is False or anime_id not in shiki_auth()["pending"].get(user, {}):
         return
-    a = shiki_get(f"/api/animes/{anime_id}", 3600)
+    a = shiki_anime(anime_id)
     total = a.get("episodes") or 0
     cur = shiki_rate(user, anime_id) or {}
     if total and ep > total or cur.get("status") == "completed" or ep <= (cur.get("episodes") or 0) and cur.get("status") != "planned":
@@ -1995,59 +2028,147 @@ def _push_all() -> None:
                     write_private(SHIKI_AUTH_FILE, db)
 
 
-# --- Общая очередь: кто что предлагает посмотреть, остальные оценивают ---
-# queue.json: id аниме -> карточка + {"by": кто предложил, "at": когда, "votes": {ник: 1 или -1}}
+# --- Очереди: что смотрим, что дальше, кто за ---
+# queue.json: {"lists": {id: {"id", "name", "people": [ники], "by", "at", "items": {id аниме: карточка + "by" (кто предложил), "at",
+# "votes": {ник: 1 или -1}, "state": из QUEUE_STATES, "ep": сколько серий досмотрено вместе}}}}}
 
 QUEUE_FILE = os.path.join(os.path.dirname(DATA_FILE), "queue.json")
+QUEUE_STATES = ("next", "watching", "done", "dropped")
 _queue_lock = threading.Lock()
+
+
+def queue_people() -> list:
+    return [u["nick"] for u in load_users().values()] or [user_nick(OWNER)]
 
 
 def queue_load() -> dict:
     try:
         with open(QUEUE_FILE, encoding="utf-8") as f:
-            return json.load(f)
+            q = json.load(f)
     except FileNotFoundError:
-        return {}
+        q = {}
+    if "lists" not in q:
+        # Раньше очередь была одна на всех
+        items = {aid: {**c, "state": "next", "ep": 0} for aid, c in q.items()}
+        q = {"lists": {"all": {"id": "all", "name": "Вместе", "people": queue_people(), "by": user_nick(OWNER), "at": 0, "items": items}}}
+    return q
+
+
+def queue_save(q: dict) -> None:
+    tmp = QUEUE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(q, f, ensure_ascii=False)
+    os.replace(tmp, QUEUE_FILE)
 
 
 def queue_public(user: str) -> dict:
+    """Все очереди: свои первыми. Чужие видны - интересно, что смотрят без тебя, - но менять их нельзя."""
+    nick = user_nick(user)
     with _queue_lock:
-        items = sorted(queue_load().values(), key=lambda x: -x["at"])
-    with_genres(items)
-    users = load_users()
-    return {"items": items, "me": user_nick(user), "people": [u["nick"] for u in users.values()] or [user_nick(user)]}
+        lists = sorted(queue_load()["lists"].values(), key=lambda x: (nick not in x["people"], x["at"]))
+    for x in lists:
+        x["items"] = sorted(x["items"].values(), key=lambda i: -i["at"])
+    with_genres(*[x["items"] for x in lists])
+    return {"lists": lists, "me": nick, "people": queue_people()}
 
 
 def queue_edit(user: str, body: dict) -> dict:
     nick = user_nick(user)
     action, aid = body.get("action"), str(body.get("id") or "")
-    added, ids = [], []
+    added, ids, fresh = [], [], []
+    lid = str(body.get("list") or "")
     if action == "add":
         # Текст со ссылками Shikimori: из чата можно вставить сразу все. В ссылке перед номером бывает буква
         ids = list(dict.fromkeys(re.findall(r"/animes/[a-z]*(\d+)", str(body.get("text") or "")) + ([aid] if aid.isdecimal() else [])))[:50]
         if not ids:
             raise ValueError("Нет ссылок на аниме с Shikimori")
-        cards = [shiki_card(a) for a in shiki_get(f"/api/animes?ids={','.join(ids)}&limit=50", 600)]
+        cards = shiki_cards(ids)
         if not cards:
             raise ValueError("Shikimori не нашёл эти аниме")
         added = sorted(cards, key=lambda c: ids.index(c["id"]) if c["id"] in ids else 99)
     with _queue_lock:
         q = queue_load()
-        fresh = [c for c in added if c["id"] not in q]
-        for i, c in enumerate(fresh):
-            q[c["id"]] = {**c, "by": nick, "at": time.time() - i / 1000, "votes": {nick: 1}}
-        if action == "vote" and aid in q:
-            if body.get("vote") in (1, -1):
-                q[aid]["votes"][nick] = body["vote"]
-            else:
-                q[aid]["votes"].pop(nick, None)
+        if action in ("new", "edit"):
+            name = re.sub(r"\s+", " ", str(body.get("name") or "")).strip()[:40]
+            if not name:
+                raise ValueError("Как назвать очередь?")
+            wanted = body.get("people") if isinstance(body.get("people"), list) else []
+            people = [n for n in queue_people() if n in wanted or n == nick]
+        if action == "new":
+            if len(q["lists"]) >= 30:
+                raise ValueError("Очередей уже 30, удали лишние")
+            lid = secrets.token_hex(4)
+            q["lists"][lid] = {"id": lid, "name": name, "people": people, "by": nick, "at": time.time(), "items": {}}
+        lst = q["lists"].get(lid)
+        if not lst:
+            raise ValueError("Этой очереди уже нет")
+        if nick not in lst["people"]:
+            raise ValueError("Это очередь без тебя")
+        it = lst["items"].get(aid)
+        if action == "edit":
+            lst.update(name=name, people=people)
+            for i in lst["items"].values():
+                i["votes"] = {n: v for n, v in i["votes"].items() if n in people}
+        elif action == "delete":
+            del q["lists"][lid]
+        elif action == "add":
+            fresh = [c for c in added if c["id"] not in lst["items"]]
+            for i, c in enumerate(fresh):
+                lst["items"][c["id"]] = {**c, "by": nick, "at": time.time() - i / 1000, "votes": {nick: 1}, "state": "next", "ep": 0}
         elif action == "remove":
-            q.pop(aid, None)
-        tmp = QUEUE_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(q, f, ensure_ascii=False)
-        os.replace(tmp, QUEUE_FILE)
-    return {**queue_public(user), "added": len(fresh), "already": len(added) - len(fresh), "missed": len(ids) - len(added)}
+            lst["items"].pop(aid, None)
+        elif action == "vote" and it:
+            if body.get("vote") in (1, -1):
+                it["votes"][nick] = body["vote"]
+            else:
+                it["votes"].pop(nick, None)
+        elif action == "state" and it:
+            # step - "на серию вперёд или назад" от того, что на сервере: страница могла отстать
+            state, step, total = body.get("state", it["state"]), body.get("step", 0), it.get("episodes") or 0
+            if state not in QUEUE_STATES or type(step) is not int or abs(step) > 5000:
+                raise ValueError("Такого статуса нет")
+            it.update(state=state, ep=min(max(0, it["ep"] + step), total or 5000))
+        queue_save(q)
+    return {**queue_public(user), "list": lid, "added": len(fresh), "already": len(added) - len(fresh), "missed": len(ids) - len(added)}
+
+
+def queue_progress(user: str, body: dict) -> None:
+    """Смотрят в комнате вдвоём или больше - очередь сама встаёт на досмотренную серию. Просмотр в одиночку её не двигает,
+    гость без логина и ушедший на другую страницу не считаются."""
+    room, aid, ep = room_get(str(body.get("room") or "")), str(body.get("id") or ""), str(body.get("ep") or "")
+    if not room:
+        return
+    now = time.time()
+    with room["cond"]:
+        here = {user_nick(m["user"]) for m in room["members"].values()
+                if m.get("user") and not m.get("gone") and not m.get("away") and now - m["seen"] < 60}
+        if str(room["state"].get("anime_id")) != aid or user_nick(user) not in here or len(here) < 2:
+            return
+    fresh = {}
+    if body.get("mark_watched"):
+        try:
+            a = shiki_card(shiki_anime(aid))  # онгоинг мог закончиться с тех пор, как его добавили
+            fresh = {k: a[k] for k in ("status", "episodes", "episodes_aired")}
+        except Exception:
+            pass
+    with _queue_lock:
+        q = queue_load()
+        lists = [x for x in q["lists"].values() if aid in x["items"] and user_nick(user) in x["people"]]
+        # Одно аниме в двух очередях: та, где ровно этот состав, иначе та, куда он входит
+        lists = [x for x in lists if set(x["people"]) == here] or [x for x in lists if here <= set(x["people"])]
+        changed = False
+        for x in lists:
+            it = x["items"][aid]
+            was = (it["state"], it["ep"])
+            if it["state"] in ("next", "dropped"):
+                it["state"] = "watching"
+            if it["state"] == "watching" and body.get("mark_watched") and ep.isdecimal():
+                it.update(fresh, ep=max(it["ep"], int(ep)))
+                if it.get("episodes") and it["ep"] >= it["episodes"] and it.get("status") == "released":
+                    it["state"] = "done"
+            changed = changed or was != (it["state"], it["ep"])
+        if changed:
+            queue_save(q)
 
 
 # --- Совместный просмотр: комнаты, гостевой вход по ссылке, события через Server-Sent Events ---
@@ -2297,7 +2418,9 @@ def room_stream(handler, rid: str, member: str, name: str, key: str = "") -> Non
         prev = room["members"].get(member) or {}
         back = "gen" in prev  # уже был в комнате: переподключение, а не вход
         gen = prev.get("gen") or object()
-        room["members"][member] = {**prev, "name": name, "seen": time.time(), "buffering": prev.get("buffering", False),
+        sess = handler._session()
+        room["members"][member] = {**prev, "name": name, "user": sess if isinstance(sess, str) else "",
+                                   "seen": time.time(), "buffering": prev.get("buffering", False),
                                    "conns": prev.get("conns", 0) + 1, "gen": gen, "gone": None}
 
     def send(obj):
@@ -2854,6 +2977,11 @@ class AnimeHandler(BaseHTTPRequestHandler):
             return
 
         user = self._user()
+        if rel == "/api/data/progress" and body.get("room"):
+            try:
+                queue_progress(user, body)
+            except Exception as e:
+                print("Очередь не сдвинулась:", repr(e), flush=True)  # историю из-за этого не терять
         if rel == "/api/queue":
             self._send_json(queue_edit(user, body))
             return
@@ -2873,15 +3001,17 @@ class AnimeHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True})
             return
         if rel == "/api/shikimori/rate":
-            aid, status, eps = str(body.get("id") or ""), body.get("status"), body.get("episodes")
-            fields = {k: v for k, v in (("status", status), ("episodes", eps)) if v is not None}
+            aid, status, eps, score = str(body.get("id") or ""), body.get("status"), body.get("episodes"), body.get("score")
+            fields = {k: v for k, v in (("status", status), ("episodes", eps), ("score", score)) if v is not None}
             if (not aid.isdecimal() or (status is not None and status not in RATE_STATUSES)
-                    or (eps is not None and (type(eps) is not int or not 0 <= eps <= 5000)) or not (fields or body.get("remove"))):
+                    or (eps is not None and (type(eps) is not int or not 0 <= eps <= 5000))
+                    or (score is not None and (type(score) is not int or not 0 <= score <= 10)) or not (fields or body.get("remove"))):
                 self._send_json({"error": "Такое в список Shikimori не записать"}, 400)
                 return
             with _rate_lock:
                 rate = shiki_rate_set(user, aid, None if body.get("remove") else fields)
-                _push_drop(user, aid)
+                if set(fields) != {"score"}:
+                    _push_drop(user, aid)
             self._send_json({"rate": rate})
             return
 

@@ -819,6 +819,15 @@ kbd{background:var(--bg4);border:1px solid var(--border-hi);border-bottom-width:
 .q-cnt{display:inline-block;min-width:18px;margin-left:6px;padding:0 5px;border-radius:999px;background:var(--accent);color:#fff;font-size:11px;line-height:18px;text-align:center}
 .bottom-nav .q-cnt{position:absolute;margin:-4px 0 0 34px}
 .q-head{grid-column:1/-1;margin:10px 0 0}
+.q-tag{align-self:center;font-size:13px;color:var(--muted)}
+#queueBtns{flex-wrap:wrap}
+.q-bar{display:flex;flex-direction:column;gap:12px;margin-bottom:14px}
+.q-chips{display:flex;flex-wrap:wrap;gap:8px}
+.q-chips button{border-radius:999px;padding:7px 14px;font-size:13.5px}
+.q-chips button.active{background:rgba(124,92,255,.3);border-color:var(--accent);color:#fff}
+.q-chips button.other{opacity:.6}
+.q-info,.q-form,.q-who{display:flex;flex-wrap:wrap;align-items:center;gap:10px;color:var(--muted);font-size:13px}
+.q-form input:not([type=checkbox]){min-width:220px;flex:1;max-width:340px}
 @media(max-width:768px){
   .source-status-strip{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-right:-12px;padding-right:12px}
   .source-status-strip button.src-chip{flex:none;padding:9px 13px}
@@ -996,7 +1005,7 @@ button.chip:hover{border-color:var(--accent);color:#fff}
     <button data-tab="catalog" onclick="showTab('catalog')">Каталог</button>
     <button data-tab="social" onclick="showTab('social')">Вместе<span class="q-cnt hidden"></span></button>
     <button data-tab="shiki" onclick="showTab('shiki')">Мой список</button>
-    <button data-tab="favorites" onclick="showTab('favorites')">Любимое</button>
+    <button data-tab="scores" onclick="showTab('scores')">Оценки</button>
     <button data-tab="playlists" onclick="showTab('playlists')">Плейлисты</button>
   </nav>
   <div class="header-right">
@@ -1080,8 +1089,9 @@ button.chip:hover{border-color:var(--accent);color:#fff}
     <div id="socialParticipantsPanel" class="participants-panel"></div>
 
     <div class="tabs" id="socialTabs">
-      <button onclick="setSocialFilter('queue',this)">Очередь<span class="q-cnt hidden"></span></button>
+      <button onclick="setSocialFilter('queue',this)">Очереди<span class="q-cnt hidden"></span></button>
       <button class="active" onclick="setSocialFilter('both_planned',this)">Хотим вместе</button>
+      <button onclick="setSocialFilter('my_planned',this)">Мои хотелки</button>
       <button onclick="setSocialFilter('any_planned',this)">Все хотелки</button>
       <button onclick="setSocialFilter('friend_done_i_want',this)">Друг посмотрел — я хочу</button>
       <button onclick="setSocialFilter('i_done_friend_wants',this)">Я посмотрел — друг хочет</button>
@@ -1090,7 +1100,10 @@ button.chip:hover{border-color:var(--accent);color:#fff}
       <button onclick="setSocialFilter('both_completed',this)">Все просмотренные вместе</button>
     </div>
     <div class="toolbar" id="socialTools"><input id="socialSearch" type="search" placeholder="Поиск по спискам всех..." style="min-width:200px;flex:1;max-width:340px" oninput="renderSocial()">
+      <select id="socialStatus" onchange="renderSocial()"><option value="">Любой статус</option><option value="-completed">Кроме просмотренного</option>
+        <option value="planned">Запланировано</option><option value="watching">Смотрю</option><option value="completed">Просмотрено</option><option value="on_hold">Отложено</option><option value="dropped">Брошено</option></select>
       <button class="genre-btn" data-genre="social" onclick="openGenres('social')">Жанры ▾</button></div>
+    <div id="queueBar" class="q-bar hidden"></div>
     <form class="toolbar hidden" id="queueTools" onsubmit="queueSubmit(event)">
       <input id="queueInput" placeholder="Название или ссылки с Shikimori, можно вставить сразу несколько" style="min-width:200px;flex:1;max-width:560px" autocomplete="off">
       <button class="primary" type="submit">Добавить</button></form>
@@ -1128,10 +1141,11 @@ button.chip:hover{border-color:var(--accent);color:#fff}
     <div id="shikiGrid" class="grid dense"></div>
   </section>
 
-  <!-- FAVORITES -->
-  <section id="view-favorites" class="hidden">
-    <div class="page-head"><h2>Любимое</h2></div>
-    <div id="favGrid" class="grid dense"></div>
+  <!-- SCORES -->
+  <section id="view-scores" class="hidden">
+    <div class="page-head"><h2>Оценки с Shikimori</h2></div>
+    <div class="tabs" id="scoreTabs"></div>
+    <div id="scoreGrid" class="grid dense"></div>
   </section>
 
   <!-- PLAYLISTS -->
@@ -1300,7 +1314,7 @@ button.chip:hover{border-color:var(--accent);color:#fff}
   <button data-tab="catalog" onclick="showTab('catalog')"><span class="bn-ico">🗂</span>Каталог</button>
   <button data-tab="social" onclick="showTab('social')"><span class="bn-ico">👥</span>Вместе<span class="q-cnt hidden"></span></button>
   <button data-tab="shiki" onclick="showTab('shiki')"><span class="bn-ico">📋</span>Список</button>
-  <button data-tab="favorites" onclick="showTab('favorites')"><span class="bn-ico">♥</span>Любимое</button>
+  <button data-tab="scores" onclick="showTab('scores')"><span class="bn-ico">★</span>Оценки</button>
   <button data-tab="playlists" onclick="showTab('playlists')"><span class="bn-ico">▶</span>Плейлисты</button>
 </nav>
 
@@ -1324,7 +1338,6 @@ const state = {
   tab: 'home',
   prevTab: 'home',
   data: {
-    favorites:[],
     playlists:{},
     history:{},
     watched:{},
@@ -1659,7 +1672,7 @@ async function setRate(a, fields){
   try{
     const { rate } = await apiFetch('/shikimori/rate', { method: 'POST', body: JSON.stringify({ id: String(a.id), ...fields }) });
     applyRate(a, rate);
-    toast(fields.remove ? 'Убрано из списка на Shikimori' : `На Shikimori: ${(RATE_OPTIONS.find(o => o[0] === rate.status) || ['', ''])[1].toLowerCase()}${rate.episodes ? ', серий ' + rate.episodes : ''}`);
+    toast(fields.remove ? 'Убрано из списка на Shikimori' : 'score' in fields ? (fields.score ? `Оценка ${fields.score} на Shikimori` : 'Оценка снята') : `На Shikimori: ${(RATE_OPTIONS.find(o => o[0] === rate.status) || ['', ''])[1].toLowerCase()}${rate.episodes ? ', серий ' + rate.episodes : ''}`);
   }catch(err){ toast(err.message); }
   if(state.anime) renderDetailHead();
 }
@@ -1667,6 +1680,12 @@ function pickRate(sel){
   if(sel.value){ setRate(state.anime, { status: sel.value }); return; }
   if(shikiLinked() && !confirm('Убрать из списка на Shikimori? Оценка и серии там пропадут.')){ renderDetailHead(); return; }
   setRate(state.anime, { remove: true });
+}
+// Оценка живёт на Shikimori; чего в списке нет, сервер запишет как просмотренное
+function pickScore(sel){ setRate(state.anime, { score: Number(sel.value) }); }
+function friendScores(id){
+  const soc = state.social || cacheGet('social'), item = (soc?.items || []).find(it => String(it.id) === String(id));
+  return (soc?.users || []).filter(u => !u.me && item?.rates?.[u.nick]?.score).map(u => [u.nick, item.rates[u.nick].score]);
 }
 // Свой список, отметки серий и "Вместе" - сразу по ответу Shikimori, не дожидаясь новой ленты
 function applyRate(a, rate){
@@ -1676,12 +1695,13 @@ function applyRate(a, rate){
     if(rate.status) (state.shikiList[rate.status] = state.shikiList[rate.status] || []).unshift({
       ...(old || { id, russian: a.russian, name: a.name, poster: a.poster, score: a.score, year: a.year, kind: a.kind, genres: a.genres, my_score: 0,
         episodes: a.episodes, episodes_total: a.episodes_total || a.episodes, episodes_aired: a.episodes_aired, aired_status: a.status }),
-      status: rate.status, episodes_watched: rate.episodes });
+      status: rate.status, episodes_watched: rate.episodes, my_score: rate.score });
     cachePut('list', state.shikiList);
   }
   state.shikiWatchedMap[id] = rate.episodes;
   const me = (state.social?.users || []).find(u => u.me)?.nick, item = (state.social?.items || []).find(it => String(it.id) === id);
-  if(me && item){ if(rate.status) item.rates[me] = { ...item.rates[me], status: rate.status, episodes: rate.episodes }; else delete item.rates[me]; }
+  if(me && item){ if(rate.status) item.rates[me] = { ...item.rates[me], status: rate.status, episodes: rate.episodes, score: rate.score }; else delete item.rates[me]; }
+  else if(me && rate.status) state.social.items.push({ ...myRate(id), status: a.status, rates: { [me]: { status: rate.status, episodes: rate.episodes, score: rate.score } } });
   if(state.tab === 'shiki'){ renderShikiTabs(); renderShikiGrid(); }
   if(state.anime && String(state.anime.id) === id) renderEpisodes();
   loadHome();
@@ -1752,7 +1772,7 @@ function saveSourcePref(animeId){
 function showTab(tab, fromHash=false){
   if(tab !== 'detail' && tab !== 'row') state.prevTab = tab;
   state.tab = tab;
-  ['home','row','catalog','social','shiki','favorites','playlists','detail'].forEach(t=>{
+  ['home','row','catalog','social','shiki','scores','playlists','detail'].forEach(t=>{
     document.getElementById('view-' + t).classList.toggle('hidden', t !== tab);
   });
   const navTab = tab === 'row' ? 'home' : tab;
@@ -1769,11 +1789,11 @@ function showTab(tab, fromHash=false){
   }
   if(tab === 'home' && !state.home) loadHome();
   // Что начал смотреть, сразу видно в "Продолжить"; без изменений ряды остаются на своём месте
-  else if(tab === 'home' && state.homeSig !== JSON.stringify(continueItems())) renderHome();
+  else if(tab === 'home' && state.homeSig !== homeSig()) renderHome();
   if(tab === 'catalog' && !state.catLoaded) loadCatalog(true);
   if(tab === 'social') loadSocial(false);
   if(tab === 'shiki' && !state.shikiList) loadShikiList(false);
-  if(tab === 'favorites') renderFavorites();
+  if(tab === 'scores') renderScores();
   if(tab === 'playlists') renderPlaylists();
   window.scrollTo({top:0, behavior:'instant'});
 }
@@ -1857,7 +1877,7 @@ function handleHashChange(){
   if(h === '#catalog'){ showTab('catalog', true); return; }
   if(h === '#social'){ showTab('social', true); return; }
   if(h === '#shiki'){ showTab('shiki', true); return; }
-  if(h === '#favorites'){ showTab('favorites', true); return; }
+  if(h === '#scores' || h === '#favorites'){ showTab('scores', true); return; }
   if(h === '#playlists'){ showTab('playlists', true); return; }
   if(!h || h === '#home'){ showTab('home', true); }
 }
@@ -1922,10 +1942,11 @@ function makeCard(item, opts={}){
     div.querySelector('.poster').appendChild(rm);
   }
   if(state.queue && opts.queue !== false){
-    const q = document.createElement('button'), inQueue = !!queueItem(item.id);
+    // Очередь выбирается при показе карточки: куда обещает подсказка, туда и ляжет
+    const q = document.createElement('button'), target = queueTarget(), inQueue = !!target?.items.some(it => String(it.id) === String(item.id));
     q.type = 'button'; q.className = 'card-q' + (inQueue ? ' on' : ''); q.textContent = inQueue ? '✓' : '+';
-    q.title = inQueue ? 'Уже в общей очереди' : 'В общую очередь - пусть друзья оценят';
-    q.onclick = async e => { e.preventDefault(); e.stopPropagation(); if(await queueEdit({ action: 'add', id: String(item.id) })){ q.textContent = '✓'; q.classList.add('on'); } };
+    q.title = target ? `${inQueue ? 'Уже' : 'Добавить'} в "${target.name}"` : 'Сначала создай очередь во вкладке "Вместе"';
+    q.onclick = async e => { e.preventDefault(); e.stopPropagation(); if(await queueEdit({ action: 'add', list: target?.id, id: String(item.id) })){ q.textContent = '✓'; q.classList.add('on'); } };
     div.querySelector('.poster').appendChild(q);
   }
   return div;
@@ -1963,10 +1984,11 @@ function loadHome(){
   })();
 }
 
+const homeSig = () => JSON.stringify([continueItems(), queueWatching()]);
 function renderHome(){
   const h = state.home || {};
   const cont = state.me?.guest ? [] : continueItems();
-  state.homeSig = JSON.stringify(continueItems());
+  state.homeSig = homeSig();
   const watching = h.watching || [];
   const awaited = h.awaited || [];
   const ongoing = h.ongoing || [];
@@ -1976,7 +1998,6 @@ function renderHome(){
   const heroWrap = document.getElementById('heroWrap');
   if(heroItem){
     const isCont = cont[0] && heroItem.id === cont[0].id;
-    const isFav = (state.data.favorites || []).some(f => String(f.id) === String(heroItem.id));
     const title = heroItem.russian || heroItem.title || heroItem.name || 'Аниме';
     const scoreTxt = formatScore(heroItem.score);
     const meta = [];
@@ -1996,7 +2017,6 @@ function renderHome(){
           <div class="hero-meta">${meta.join(' <span>•</span> ')}</div>
           <div class="hero-actions">
             <button class="primary" onclick="openAnime(${jsa(heroItem.id)}, ${isCont ? jsa(heroItem.ep) : 'null'})">▶ ${isCont ? 'Продолжить' : 'Смотреть'}</button>
-            <button class="ghost" id="heroFavBtn" onclick="toggleFavoriteByItem(${jsa(heroItem.id)})">${isFav ? '♥ В любимом' : '♡ В любимое'}</button>
           </div>
         </div>
         ${heroItem.poster ? `<img class="hero-poster-float" src="${esc(heroItem.poster)}" alt="">` : ''}
@@ -2018,6 +2038,11 @@ function renderHome(){
         const t = it.time ? ` • ${fmtTime(it.time)}` : '';
         return makeCard(it, { bottomBadge: `Серия ${it.ep}${t}`, progressPct: pct, startEp: it.ep, onRemove: () => removeFromContinue(it.id) });
       }
+    },
+    {
+      id: 'together', title: 'Смотрим вместе', items: queueWatching(),
+      render: it => makeCard(it, { bottomBadge: `${it.ep} из ${queueTotal(it) || '?'}`, subText: it.listName, queue: false, startEp: queueNextEp(it),
+        progressPct: queueTotal(it) ? Math.round(it.ep / queueTotal(it) * 100) : 0 })
     },
     {
       id: 'watching', title: 'Смотрю на Shikimori', items: watching,
@@ -2080,22 +2105,6 @@ function scrollRow(id, dir){
   const el = document.getElementById(id);
   if(!el) return;
   el.scrollBy({ left: dir * Math.max(400, el.clientWidth * 0.78), behavior: 'smooth' });
-}
-
-async function toggleFavoriteByItem(id){
-  const h = state.home || {};
-  const all = [...continueItems(), ...(h.latest||[]), ...(h.ongoing||[]), ...(h.watching||[]), ...(h.awaited||[])];
-  const a = all.find(x => String(x.id) === String(id));
-  if(!a) return;
-  const exists = (state.data.favorites || []).some(f => String(f.id) === String(a.id));
-  const res = await apiFetch('/data/favorite', {
-    method:'POST',
-    body: JSON.stringify({ add: !exists, id: a.id, item: {id:a.id, russian:a.russian || a.title, name:a.name, poster:a.poster, year:a.year, score:a.score, status:a.status, episodes:a.episodes, episodes_aired:a.episodes_aired} })
-  });
-  state.data.favorites = res.favorites;
-  const btn = document.getElementById('heroFavBtn');
-  if(btn) btn.textContent = exists ? '♡ В любимое' : '♥ В любимом';
-  toast(exists ? 'Убрано из любимого' : 'Добавлено в любимое');
 }
 
 // --- Search ---
@@ -2322,10 +2331,11 @@ function formatSocialStatusLine(rate, item){
   const ep = Number(rate.episodes || 0);
   const tot = Number(item.episodes || item.episodes_total || 0);
   if(st === 'planned') return word;
+  const score = rate.score ? `, ★ ${rate.score}` : '';
   if(ep > 0 || tot > 0){
-    return `${word} ${ep}/${tot || '?'}`;
+    return `${word} ${ep}/${tot || '?'}${score}`;
   }
-  return word;
+  return word + score;
 }
 
 async function loadSocial(force=false){
@@ -2346,7 +2356,8 @@ async function loadSocial(force=false){
     state.socialAt = Date.now();
     cachePut('social', state.social);
     if(state.tab === 'social') renderSocial();
-    refreshLater('social', state.social, () => { state.socialAt = 0; if(state.tab === 'social') loadSocial(false); });
+    if(state.tab === 'scores') renderScores();
+    refreshLater('social', state.social, () => { state.socialAt = 0; if(['social', 'scores'].includes(state.tab)) loadSocial(false); });
   }catch(err){
     if(state.social){ document.getElementById('socialAt').textContent = 'обновить не вышло'; return; }
     if(state.socialFilter === 'queue') return;
@@ -2538,7 +2549,10 @@ function renderSocial(){
   const queue = state.socialFilter === 'queue', empty = !soc || !soc.users || !soc.users.length;
   ['socialLegend', 'socialTools'].forEach(id => document.getElementById(id).classList.toggle('hidden', empty || queue));
   document.getElementById('socialParticipantsPanel').classList.toggle('hidden', queue);
-  document.getElementById('queueTools').classList.toggle('hidden', !queue);
+  ['queueTools', 'queueBar'].forEach(id => document.getElementById(id).classList.toggle('hidden', !queue));
+  // Чей статус фильтровать, понятно только во вкладках про один список
+  const byStatus = ['only_me', 'only_friend'].includes(state.socialFilter);
+  document.getElementById('socialStatus').classList.toggle('hidden', !byStatus);
   if(queue){ renderQueue(); return; }
   const min = soc?.at ? Math.round((Date.now() / 1000 - soc.at) / 60) : 0;
   document.getElementById('socialAt').textContent = soc?.at ? (min < 1 ? 'обновлено только что' : `обновлено ${min < 60 ? min + ' мин' : Math.round(min / 60) + ' ч'} назад`) : '';
@@ -2558,12 +2572,15 @@ function renderSocial(){
   const wants = (nick, r) => r && (r.status === 'planned' || r.status === 'rewatching' || (r.status === 'completed' && rewatchers.has(nick)));
   const hideAnons = localStorage.getItem('anime_social_hide_anons') !== '0';
   const q = document.getElementById('socialSearch').value.trim().toLowerCase();
+  const st = byStatus ? document.getElementById('socialStatus').value : '';
+  const fitsStatus = r => !st || (st[0] === '-' ? r.status !== st.slice(1) : r.status === st || (st === 'watching' && r.status === 'rewatching'));
   const wanting = item => selUsers.filter(u => wants(u.nick, (item.rates || {})[u.nick])).length;
 
   const filtered = byGenre('social', (soc.items || []).filter(item => {
     if(hideAnons && item.status === 'anons') return false;
     if(q && !`${item.russian || ''} ${item.name || ''}`.toLowerCase().includes(q)) return false;
     if(f === 'any_planned') return wanting(item) > 0;
+    if(f === 'my_planned') return (item.rates || {})[meNick]?.status === 'planned';
     const rates = item.rates || {};
     const myRate = rates[meNick];
     const friendRates = selFriends.map(u => rates[u.nick]).filter(Boolean);
@@ -2582,10 +2599,10 @@ function renderSocial(){
       return myRate?.status === 'completed' && selFriends.some(u => wants(u.nick, rates[u.nick]) && rates[u.nick].status !== 'completed');
     }
     if(f === 'only_me'){
-      return Boolean(myRate) && friendRates.length === 0;
+      return Boolean(myRate) && friendRates.length === 0 && fitsStatus(myRate);
     }
     if(f === 'only_friend'){
-      return !myRate && friendRates.length > 0;
+      return !myRate && friendRates.some(fitsStatus);
     }
     if(f === 'both_completed'){
       return allSelRates.filter(r => r.status === 'completed').length >= 2;
@@ -2594,6 +2611,11 @@ function renderSocial(){
   }));
 
   // Чем больше желающих, тем выше
+  if(f === 'my_planned') filtered.sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0));
+  // Сначала то, что ещё смотреть, просмотренное - в конце
+  const order = ['planned', 'watching', 'rewatching', 'on_hold', 'completed', 'dropped'];
+  const rank = item => Math.min(...(f === 'only_me' ? [meNick] : selFriends.map(u => u.nick)).map(n => order.indexOf((item.rates || {})[n]?.status)).filter(i => i >= 0));
+  if(byStatus) filtered.sort((a, b) => rank(a) - rank(b));
   if(f === 'any_planned') filtered.sort((a, b) => wanting(b) - wanting(a) || (Number(b.score) || 0) - (Number(a.score) || 0));
 
   grid.innerHTML = '';
@@ -2615,54 +2637,84 @@ function renderSocial(){
   });
 }
 
-// --- Общая очередь: кто что предложил, остальные ставят "за" или "против" ---
-function queueItem(id){ return (state.queue?.items || []).find(it => String(it.id) === String(id)); }
+// --- Очереди: у каждой название и состав. Что смотрим и на какой серии, что дальше и кто за ---
+function queueLists(){ return state.queue?.lists || []; }
+function queueMine(){ return queueLists().filter(l => l.people.includes(state.queue.me)); }
+function queueCur(){ const id = localStorage.getItem('anime_queue'); return queueLists().find(l => l.id === id) || queueMine()[0] || queueLists()[0]; }
+// Куда кладёт "+": открытая очередь, если я в ней, иначе первая своя
+function queueTarget(){ const l = queueCur(); return l && l.people.includes(state.queue.me) ? l : queueMine()[0]; }
+function queueHits(id){ return queueMine().map(list => ({ list, it: list.items.find(it => String(it.id) === String(id)) })).filter(x => x.it); }
+function queueNew(l){ return l.people.includes(state.queue.me) ? l.items.filter(it => it.state === 'next' && !it.votes[state.queue.me] && !queueSeenByAll(l, it)).length : 0; }
+// Статус друга по этому аниме - из списков Shikimori, ники там бывают в другом регистре
+function queueRate(it, nick){
+  const rates = (state.social?.items || []).find(x => String(x.id) === String(it.id))?.rates || {};
+  return Object.entries(rates).find(([n]) => n.toLowerCase() === nick.toLowerCase())?.[1];
+}
+function queueSeenByAll(l, it){ return l.people.every(n => queueRate(it, n)?.status === 'completed'); }
+function queueWatching(){ return queueMine().flatMap(l => l.items.filter(it => it.state === 'watching').map(it => ({ ...it, listName: l.name }))); }
+const queueTotal = it => Number(it.episodes || 0);
+const queueNextEp = it => String(Math.min(it.ep + 1, queueTotal(it) || Infinity));
 async function loadQueue(){
   if(!state.me || state.me.guest) return;
   try{ setQueue(await apiFetch('/queue')); }catch{}
 }
 function setQueue(q){
-  const was = JSON.stringify(state.queue || null);
-  state.queue = q;
+  const was = JSON.stringify(state.queue || null), seen = JSON.stringify(queueWatching());
+  state.queue = { lists: q.lists, me: q.me, people: q.people };
   // Сколько ещё не оценено - на вкладке и в меню
-  const n = q.items.filter(it => !it.votes[q.me]).length;
+  const n = queueLists().reduce((s, l) => s + queueNew(l), 0);
   document.querySelectorAll('.q-cnt').forEach(el => { el.textContent = n; el.classList.toggle('hidden', !n); });
-  if(was === JSON.stringify(q)) return;
+  if(was === JSON.stringify(state.queue)) return;
   if(state.tab === 'social' && state.socialFilter === 'queue') renderQueue();
   if(state.tab === 'detail' && state.anime) renderQueueBtns();
+  if(state.tab === 'home' && state.home && seen !== JSON.stringify(queueWatching())) renderHome();
 }
 async function queueEdit(body){
+  const list = body.list || queueTarget()?.id;
+  if(!list && body.action !== 'new'){ toast('Сначала создай очередь во вкладке "Вместе"'); return null; }
   try{
-    const res = await apiFetch('/queue', { method: 'POST', body: JSON.stringify(body) });
-    if(body.action === 'add') toast(body.id ? (res.added ? 'В очереди, друзья увидят' : 'Уже в очереди')
-      : `Добавлено ${res.added}${res.already ? `, уже были ${res.already}` : ''}${res.missed ? `, не нашлось ${res.missed}` : ''}`);
-    setQueue({ items: res.items, me: res.me, people: res.people });
-    return true;
-  }catch(err){ toast(err.message); return false; }
+    const res = await apiFetch('/queue', { method: 'POST', body: JSON.stringify({ list, ...body }) });
+    setQueue(res);
+    const name = queueLists().find(l => l.id === res.list)?.name;
+    if(body.action === 'add') toast(body.id ? (res.added ? `В очереди "${name}"` : `Уже есть в "${name}"`)
+      : `В "${name}" добавлено ${res.added}${res.already ? `, уже были ${res.already}` : ''}${res.missed ? `, не нашлось ${res.missed}` : ''}`);
+    return res;
+  }catch(err){ toast(err.message); return null; }
 }
-function queueVote(id, vote){ return queueEdit({ action: 'vote', id: String(id), vote: queueItem(id)?.votes[state.queue.me] === vote ? 0 : vote }); }
-function queueVoteBtns(it){
-  const box = document.createElement('span');
-  box.className = 'q-btns';
-  [[1, '👍', 'За'], [-1, '👎', 'Против']].forEach(([v, icon, name]) => {
-    const b = document.createElement('button'), n = Object.values(it.votes).filter(x => x === v).length;
-    b.type = 'button'; b.title = name; b.textContent = icon + (n ? ' ' + n : '');
-    b.classList.toggle('on', it.votes[state.queue.me] === v);
-    b.onclick = e => { e.preventDefault(); e.stopPropagation(); queueVote(it.id, v); };
-    box.appendChild(b);
+function qBtn(text, title, on, act){
+  const b = document.createElement('button');
+  b.type = 'button'; b.textContent = text; b.title = title; b.classList.toggle('on', !!on);
+  b.onclick = e => { e.preventDefault(); e.stopPropagation(); act(); };
+  return b;
+}
+function qRow(...btns){ const box = document.createElement('span'); box.className = 'q-btns'; box.append(...btns); return box; }
+function queueVoteBtns(l, it){
+  return [[1, '👍', 'За'], [-1, '👎', 'Против']].map(([v, icon, name]) => {
+    const n = Object.values(it.votes).filter(x => x === v).length, mine = it.votes[state.queue.me] === v;
+    return qBtn(icon + (n ? ' ' + n : ''), name, mine, () => queueEdit({ action: 'vote', list: l.id, id: String(it.id), vote: mine ? 0 : v }));
   });
-  return box;
 }
+function queueSet(l, it, state, step = 0){ return queueEdit({ action: 'state', list: l.id, id: String(it.id), state, step }); }
+// Страница аниме: где уже лежит и куда добавить
 function renderQueueBtns(){
   const box = document.getElementById('queueBtns');
   if(!box || !state.queue || !state.anime) return;
-  const it = queueItem(state.anime.id);
+  const id = String(state.anime.id), hits = queueHits(id), rest = queueMine().filter(l => !hits.some(h => h.list.id === l.id));
   box.innerHTML = '';
-  if(it){ box.appendChild(queueVoteBtns(it)); box.title = `В очереди, предложение от ${it.by}`; return; }
-  const b = document.createElement('button');
-  b.type = 'button'; b.textContent = '+ В очередь'; b.title = 'Предложить друзьям';
-  b.onclick = () => queueEdit({ action: 'add', id: String(state.anime.id) });
-  box.appendChild(b);
+  hits.forEach(({ list, it }) => {
+    const tag = document.createElement('span');
+    tag.className = 'q-tag';
+    tag.textContent = list.name + { next: ':', watching: `: смотрим, ${it.ep} из ${queueTotal(it) || '?'}`, done: ': посмотрели', dropped: ': бросили' }[it.state];
+    box.appendChild(tag);
+    if(it.state === 'next') box.append(...queueVoteBtns(list, it));
+  });
+  if(rest.length === 1) box.appendChild(qBtn(`+ ${rest[0].name}`, 'Предложить в эту очередь', false, () => queueEdit({ action: 'add', list: rest[0].id, id })));
+  else if(rest.length){
+    const sel = document.createElement('select');
+    sel.innerHTML = '<option value="">+ В очередь...</option>' + rest.map(l => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('');
+    sel.onchange = () => queueEdit({ action: 'add', list: sel.value, id });
+    box.appendChild(sel);
+  }
 }
 // Ссылки добавляются сразу, по названию - поиск, "+" на карточке кладёт в очередь
 async function queueSubmit(e){
@@ -2678,37 +2730,75 @@ function queueRandom(){
   openAnime(state.queuePick[Math.floor(Math.random() * state.queuePick.length)].id);
 }
 function closeQueueSearch(){ state.queueFound = null; document.getElementById('queueInput').value = ''; renderQueue(); }
+function queueOpen(id){ localStorage.setItem('anime_queue', id); state.queueForm = null; state.queueFound = null; renderQueue(); }
+function queueForm(id){ state.queueForm = state.queueForm === id ? null : id; renderQueueBar(); document.getElementById('queueName')?.focus(); }
+async function queueFormSave(e){
+  e.preventDefault();
+  const people = [...document.querySelectorAll('#queueBar .q-form input[type=checkbox]:checked')].map(i => i.value), name = document.getElementById('queueName').value;
+  const res = await queueEdit(state.queueForm === 'new' ? { action: 'new', name, people } : { action: 'edit', list: state.queueForm, name, people });
+  if(res) queueOpen(res.list);
+}
+async function queueDelete(id){
+  const l = queueLists().find(x => x.id === id);
+  if(confirm(`Удалить очередь "${l.name}" у всех? Аниме в ней: ${l.items.length}.`) && await queueEdit({ action: 'delete', list: id })) queueOpen('');
+}
+function renderQueueBar(){
+  const bar = document.getElementById('queueBar'), cur = queueCur(), me = state.queue.me, form = state.queueForm;
+  if(form && bar.querySelector('.q-form')?.dataset.form === form) return;  // свежие данные пришли, пока набирают название
+  const edit = form && form !== 'new' ? queueLists().find(l => l.id === form) : null;
+  bar.innerHTML = `<div class="q-chips">${queueLists().map(l => `<button type="button" class="${l === cur ? 'active' : ''}${l.people.includes(me) ? '' : ' other'}" onclick="queueOpen(${jsa(l.id)})"
+      title="${esc(l.people.join(', '))}">${esc(l.name)}${queueNew(l) ? `<span class="q-cnt">${queueNew(l)}</span>` : ''}</button>`).join('')}<button type="button" onclick="queueForm('new')">+ Новая</button></div>
+    ${form ? `<form class="q-form" data-form="${esc(form)}" onsubmit="queueFormSave(event)"><input id="queueName" maxlength="40" required placeholder="Название, например: Вечером вдвоём" value="${esc(edit?.name || '')}">
+      <div class="q-who">${state.queue.people.map(n => `<label class="toggle"><input type="checkbox" value="${esc(n)}" ${n === me ? 'checked disabled' : !edit || edit.people.includes(n) ? 'checked' : ''}> ${esc(n)}</label>`).join('')}</div>
+      <button class="primary small" type="submit">${edit ? 'Сохранить' : 'Создать'}</button><button type="button" class="small" onclick="queueForm(null)">Отмена</button></form>` : ''}
+    ${cur && !form ? `<div class="q-info"><span>${esc(cur.people.join(', '))}</span>${cur.people.includes(me)
+      ? `<button type="button" class="small" onclick="queueForm(${jsa(cur.id)})">Изменить</button><button type="button" class="small" onclick="queueDelete(${jsa(cur.id)})">Удалить</button>` : '<span>Очередь без тебя, только посмотреть</span>'}</div>` : ''}`;
+}
 function renderQueue(){
-  const grid = document.getElementById('socialGrid'), q = state.queue;
+  const grid = document.getElementById('socialGrid'), q = state.queue, l = queueCur();
   grid.innerHTML = '';
-  if(!q){ grid.innerHTML = emptyStateHtml('👥', 'Очередь - для тех, у кого есть логин', state.me?.guest ? 'Войди под своим логином в настройках.' : 'Загружаю...'); return; }
+  if(!q){ grid.innerHTML = emptyStateHtml('👥', 'Очереди - для тех, у кого есть логин', state.me?.guest ? 'Войди под своим логином в настройках.' : 'Загружаю...'); return; }
+  renderQueueBar();
+  const mine = !!l && l.people.includes(q.me);
+  document.getElementById('queueTools').classList.toggle('hidden', !mine);
+  if(!l){ grid.innerHTML = emptyStateHtml('🍿', 'Очередей пока нет', 'Нажми "+ Новая": дай название и отметь, с кем смотришь.'); return; }
   const head = (text, extra = '') => { const h = document.createElement('h3'); h.className = 'q-head'; h.innerHTML = esc(text) + extra; grid.appendChild(h); };
   if(state.queueFound){
     head(`Нашлось: ${state.queueFound.items.length}`, ' <button type="button" class="small" onclick="closeQueueSearch()">К очереди</button>');
     state.queueFound.items.forEach(it => grid.appendChild(makeCard(it)));
     return;
   }
-  if(!q.items.length){ grid.innerHTML = emptyStateHtml('🍿', 'Очередь пуста', 'Вставь ссылки с Shikimori выше или нажми "+" на любой карточке.'); return; }
-  const against = it => Object.values(it.votes).includes(-1), all = it => q.people.every(n => it.votes[n] === 1);
-  const groups = [['Оцени', it => !it.votes[q.me]], ['Все за - можно смотреть', all], ['Ждём остальных', it => !against(it)], ['Кто-то против', () => true]];
-  // Кто это уже видел или бросил - из списков Shikimori
-  const rates = new Map((state.social?.items || []).map(x => [String(x.id), Object.fromEntries(Object.entries(x.rates || {}).map(([n, r]) => [n.toLowerCase(), r]))]));
-  const rateOf = (it, n) => rates.get(String(it.id))?.[n.toLowerCase()]?.status;
-  const seen = (it, n) => { const st = rateOf(it, n); return st && st !== 'planned' ? `, ${STATUS_WORDS[st] || st}` : ''; };
-  const done = it => q.people.every(n => rateOf(it, n) === 'completed');
-  const left = new Set(q.items);
-  groups.push(['Все посмотрели', done]);
-  groups.forEach(([title, fits]) => {
-    const items = [...left].filter(it => fits(it) && (fits === done || !done(it)));
+  if(!l.items.length){ grid.innerHTML = emptyStateHtml('🍿', `В "${l.name}" пусто`, 'Вставь ссылки с Shikimori выше или нажми "+" на любой карточке.'); return; }
+  const seen = (it, n) => { const r = queueRate(it, n); return r && r.status !== 'planned' ? formatSocialStatusLine(r, it) : ''; };
+  const next = it => it.state === 'next', against = it => Object.values(it.votes).includes(-1), all = it => l.people.every(n => it.votes[n] === 1);
+  const done = it => next(it) && queueSeenByAll(l, it);
+  const groups = [['Смотрим сейчас', it => it.state === 'watching'], ...(mine ? [['Оцени', it => next(it) && !done(it) && !it.votes[q.me]]] : []),
+    ['Все за - можно смотреть', it => next(it) && !done(it) && all(it), true], ['Ждём остальных', it => next(it) && !done(it) && !against(it)],
+    ['Кто-то против', it => next(it) && !done(it)], ['Посмотрели', it => it.state === 'done' || done(it)], ['Бросили', () => true]];
+  const left = new Set(l.items);
+  groups.forEach(([title, fits, pick]) => {
+    const items = [...left].filter(fits);
     if(!items.length) return;
-    if(fits === all) state.queuePick = items;
-    head(`${title}: ${items.length}`, fits === all && items.length > 1 ? ' <button type="button" class="small" onclick="queueRandom()" title="Открыть случайное из этих">🎲 Выбрать за нас</button>' : '');
+    if(pick) state.queuePick = items;
+    head(`${title}: ${items.length}`, pick && items.length > 1 ? ' <button type="button" class="small" onclick="queueRandom()" title="Открыть случайное из этих">🎲 Выбрать за нас</button>' : '');
     items.forEach(it => {
       left.delete(it);
-      const card = makeCard(it, { queue: false, subText: `от ${it.by}`, rmTitle: 'Убрать из очереди',
-        onRemove: () => { if(confirm(`Убрать "${it.russian || it.name}" из очереди у всех?`)) queueEdit({ action: 'remove', id: String(it.id) }); },
-        socialLines: q.people.filter(n => n !== q.me).map(n => ({ nick: n, status: { 1: 'completed', '-1': 'dropped' }[it.votes[n]] || 'on_hold', text: ({ 1: 'за', '-1': 'против' }[it.votes[n]] || 'ещё нет оценки') + seen(it, n) })) });
-      card.querySelector('.info').appendChild(queueVoteBtns(it));
+      const tot = queueTotal(it), watching = it.state === 'watching', vote = next(it) && !done(it);
+      const card = makeCard(it, { queue: false, rmTitle: 'Убрать из очереди', subText: watching ? (tot && it.ep >= tot ? 'всё досмотрено' : `дальше серия ${queueNextEp(it)}`) : `от ${it.by}`,
+        ...(watching ? { startEp: queueNextEp(it), bottomBadge: `${it.ep} из ${tot || '?'}`, progressPct: tot ? Math.round(it.ep / tot * 100) : 0 } : {}),
+        onRemove: mine ? () => { if(confirm(`Убрать "${it.russian || it.name}" из очереди "${l.name}"?`)) queueEdit({ action: 'remove', list: l.id, id: String(it.id) }); } : null,
+        socialLines: l.people.filter(n => !vote || n !== q.me).map(n => {
+          const v = it.votes[n], mark = seen(it, n);
+          return { nick: n, status: vote ? { 1: 'completed', '-1': 'dropped' }[v] || 'on_hold' : queueRate(it, n)?.status || 'on_hold',
+            text: vote ? [{ 1: 'за', '-1': 'против' }[v] || 'ещё нет оценки', mark].filter(Boolean).join(', ') : mark || 'на Shikimori не отмечено' };
+        }) });
+      if(mine){
+        const info = card.querySelector('.info');
+        if(vote) info.append(qRow(...queueVoteBtns(l, it)), qRow(qBtn('▶ Начали смотреть', 'Перенести в "Смотрим сейчас"', false, () => queueSet(l, it, 'watching'))));
+        else if(watching) info.append(qRow(qBtn('−', 'На серию назад', false, () => queueSet(l, it, 'watching', -1)), qBtn('+ серия', 'Досмотрели ещё одну', false, () => queueSet(l, it, 'watching', 1))),
+          qRow(qBtn('Досмотрели', 'В "Посмотрели"', false, () => queueSet(l, it, 'done')), qBtn('Бросили', 'Больше не смотрим', false, () => queueSet(l, it, 'dropped'))));
+        else if(!next(it)) info.append(qRow(qBtn('↩ Вернуть', it.ep ? 'Снова в "Смотрим сейчас"' : 'Снова в очередь', false, () => queueSet(l, it, it.ep ? 'watching' : 'next'))));
+      }
       grid.appendChild(card);
     });
   });
@@ -2815,16 +2905,30 @@ function renderShikiGrid(){
   });
 }
 
-// --- Favorites & Playlists ---
-function renderFavorites(){
-  const grid = document.getElementById('favGrid');
-  const list = state.data.favorites || [];
-  grid.innerHTML = '';
-  if(!list.length){
-    grid.innerHTML = emptyStateHtml('♥', 'В любимом пока пусто', 'Добавляй аниме кнопкой «В любимое» на странице тайтла.');
-    return;
+// --- Scores & Playlists ---
+// Оценки с Shikimori: свои и друзей, от высокой к низкой
+async function renderScores(){
+  const grid = document.getElementById('scoreGrid'), tabs = document.getElementById('scoreTabs');
+  if(!state.social){
+    grid.innerHTML = state.me?.guest ? emptyStateHtml('★', 'Здесь будут оценки', 'Войди под своим логином в настройках.') : Array(8).fill('<div class="skeleton skel-grid-card"></div>').join('');
+    if(state.me?.guest) return;
+    await loadSocial(false);
+    if(state.tab !== 'scores') return;
   }
-  list.forEach(it => grid.appendChild(makeCard(it)));
+  const users = state.social?.users || [], me = users.find(u => u.me)?.nick, nick = users.some(u => u.nick === state.scoreNick) ? state.scoreNick : me;
+  const scored = n => (state.social?.items || []).filter(it => it.rates?.[n]?.score);
+  tabs.innerHTML = '';
+  users.forEach(u => {
+    const b = document.createElement('button');
+    b.className = u.nick === nick ? 'active' : '';
+    b.innerHTML = `${u.me ? 'Мои' : esc(u.nick)} <span class="tab-cnt">${scored(u.nick).length}</span>`;
+    b.onclick = () => { state.scoreNick = u.nick; renderScores(); };
+    tabs.appendChild(b);
+  });
+  const items = scored(nick).sort((a, b) => b.rates[nick].score - a.rates[nick].score || (Number(b.score) || 0) - (Number(a.score) || 0));
+  grid.innerHTML = items.length ? '' : emptyStateHtml('★', 'Оценок пока нет', nick === me ? 'Ставь их на странице аниме, они сразу уходят на Shikimori.' : '');
+  items.forEach(it => grid.appendChild(makeCard(it, { bottomBadge: `★ ${it.rates[nick].score}`, socialLines: users.filter(u => u.nick !== nick && it.rates[u.nick]?.score)
+    .map(u => ({ nick: u.nick, status: it.rates[u.nick].status, text: '★ ' + it.rates[u.nick].score })) })));
 }
 
 function renderPlaylists(){
@@ -3011,7 +3115,6 @@ async function loadFranchise(id){
 
 function renderDetailHead(){
   const a = state.anime;
-  const isFav = (state.data.favorites || []).some(f => String(f.id) === String(a.id));
   const plNames = Object.keys(state.data.playlists || {});
   const shikiW = state.shikiWatchedMap[String(a.id)] || 0;
   const scoreTxt = formatScore(a.score);
@@ -3024,6 +3127,7 @@ function renderDetailHead(){
       <div class="chips">
         ${relBadge ? `<span class="chip accent">${esc(relBadge.text)}</span>` : (a.status ? `<span class="chip accent">${esc(a.status)}</span>` : '')}
         ${shikiW ? `<span class="chip">Shikimori: ${shikiW} сер.</span>` : ''}
+        ${friendScores(a.id).map(([n, s]) => `<span class="chip" title="Оценка друга на Shikimori">${esc(n)} ★ ${s}</span>`).join('')}
         ${(a.genres||[]).slice(0,6).map(g=>`<button type="button" class="chip" onclick="openCatalogGenre(${jsa(g)})" title="Ещё в этом жанре">${esc(g)}</button>`).join('')}
       </div>
       <div class="desc clamp" id="descText">${esc(a.description || 'Описание отсутствует.')}</div>
@@ -3033,7 +3137,8 @@ function renderDetailHead(){
         ${state.me?.guest ? '' : `<select id="rateSel" title="Мой список на Shikimori" onchange="pickRate(this)">${RATE_OPTIONS.map(([v, t]) =>
           `<option value="${v}" ${v === (myRate(a.id)?.status || '') ? 'selected' : ''}>${t}</option>`).join('')}</select>`}
         <span id="queueBtns" class="q-btns"></span>
-        <button onclick="toggleFavorite()">${isFav ? '♥ В любимом' : '♡ В любимое'}</button>
+        ${state.me?.guest ? '' : `<select id="scoreSel" title="Моя оценка на Shikimori" onchange="pickScore(this)"><option value="0">★ Оценить</option>${[10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map(n =>
+          `<option value="${n}" ${n === Number(myRate(a.id)?.my_score) ? 'selected' : ''}>★ ${n}</option>`).join('')}</select>`}
         ${plNames.length ? `<select onchange="addToPlaylistSelect(this)"><option value="">+ В плейлист...</option>${plNames.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select>` : ''}
       </div>
     </div>`;
@@ -3067,17 +3172,6 @@ function retryPlayback(){
   loadAllSources(state.anime.id, state.curEp);
 }
 
-async function toggleFavorite(){
-  const a = state.anime;
-  const exists = (state.data.favorites || []).some(f => String(f.id) === String(a.id));
-  const res = await apiFetch('/data/favorite', {
-    method:'POST',
-    body: JSON.stringify({ add: !exists, id: a.id, item: {id:a.id, russian:a.russian, name:a.name, poster:a.poster, year:a.year, score:a.score, status:a.status, episodes:a.episodes, episodes_aired:a.episodes_aired} })
-  });
-  state.data.favorites = res.favorites;
-  renderDetailHead();
-  toast(exists ? 'Убрано из любимого' : 'Добавлено в любимое');
-}
 async function addToPlaylistSelect(sel){
   const name = sel.value;
   if(!name) return;
@@ -4772,8 +4866,9 @@ async function saveProgress(forceWatched){
   try{
     await apiFetch('/data/progress', {
       method:'POST', keepalive: true,
-      body: JSON.stringify({ ...rec, source: state.activeSource || state.sourcePref, mark_watched: markW })
+      body: JSON.stringify({ ...rec, source: state.activeSource || state.sourcePref, mark_watched: markW, room: state.room?.id })
     });
+    if(markW && state.room) loadQueue();
     if(markW){
       const arr = new Set((state.data.watched[String(a.id)] || []).map(String));
       const isNew = !arr.has(ep);

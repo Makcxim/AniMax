@@ -69,7 +69,9 @@ class Shikimori(BaseHTTPRequestHandler):
         if path == "/api/users/whoami":
             return self.out({"id": USERS[self.who()], "nickname": self.who()})
         if path == "/api/graphql":
-            return self.out({"data": {"animes": [], "genres": []}})
+            hidden = [{"id": "777", "name": "Hidden", "russian": "Скрытое", "score": 7, "airedOn": {"date": "2025-10-01"}, "kind": "tv", "status": "released",
+                       "episodes": 13, "episodesAired": 13, "description": "", "poster": None}] if "censored:false" in raw and "777" in raw else []
+            return self.out({"data": {"animes": hidden, "genres": []}})
         if path.startswith("/api/v2/user_rates"):
             me = self.who()
             if self.command == "GET":
@@ -101,7 +103,7 @@ class Shikimori(BaseHTTPRequestHandler):
         if path.endswith("/franchise"):
             return self.out({"nodes": []})
         if parts[1] == "animes" and len(parts) == 3:
-            return self.out(ANIME[parts[2]])
+            return self.out(ANIME[parts[2]]) if parts[2] in ANIME else self.out({"code": 404}, 404)
         rows = list(ANIME.values())
         if "ids" in q:
             rows = [ANIME[i] for i in q["ids"].split(",") if i in ANIME]
@@ -181,6 +183,9 @@ if SERVE:
     RATES.update({1: {"id": 1, "user_id": 101, "target_id": 1, "status": "planned", "episodes": 0, "score": 0},
                   2: {"id": 2, "user_id": 102, "target_id": 1, "status": "planned", "episodes": 0, "score": 0},
                   3: {"id": 3, "user_id": 103, "target_id": 5114, "status": "planned", "episodes": 0, "score": 0}})
+    RATES.update({4: {"id": 4, "user_id": 101, "target_id": 52991, "status": "completed", "episodes": 12, "score": 9},
+                  5: {"id": 5, "user_id": 102, "target_id": 52991, "status": "completed", "episodes": 12, "score": 10},
+                  6: {"id": 6, "user_id": 101, "target_id": 16498, "status": "planned", "episodes": 0, "score": 0}})
     print("готов", flush=True)
     threading.Event().wait(float(os.environ.get("SERVE_SEC", 600)))
     os._exit(0)
@@ -268,6 +273,7 @@ ok("последняя серия - \"просмотрено\"", until(lambda: r
 watch(A, "52991", "4")
 time.sleep(0.4)
 ok("пересмотр законченного ничего не меняет", rate("A", "52991") == ("completed", 12))
+until(lambda: not m.shiki_auth()["pending"]["owner"])
 n = len(CALLS)
 for _ in range(5):
     watch(A, "52991", "4")
@@ -293,23 +299,111 @@ ts = [threading.Thread(target=call, args=("POST", "/shikimori/rate", A, {"id": "
 [t.start() for t in ts], [t.join() for t in ts]
 ok("просроченный токен обновляется один раз на все запросы", len([c for c in CALLS[n:] if c[1] == "/oauth/token"]) == 1 and rate("A", "16498") == ("watching", 5))
 
-# --- общая очередь
-links = f"вот https://shikimori.io/animes/z5114-fma и https://shikimori.one/animes/16498-attack-on-titanhttps://shikimori.io/animes/1 https://shikimori.io/animes/5114"
-q = call("POST", "/queue", B, {"action": "add", "text": links})[1]
-ok("ссылки пачкой: добавились 3, повтор не задвоился", q["added"] == 3 and [i["id"] for i in q["items"]] == ["5114", "16498", "1"])
-ok("предложивший сразу \"за\"", all(i["votes"] == {"B": 1} and i["by"] == "B" for i in q["items"]))
-q = call("POST", "/queue", A, {"action": "add", "id": "5114"})[1]
-ok("уже в очереди - не затирает", q["added"] == 0 and q["already"] == 1 and next(i for i in q["items"] if i["id"] == "5114")["by"] == "B")
+# --- очереди
+with open(m.QUEUE_FILE, "w", encoding="utf-8") as f:  # прежний вид: одна очередь на всех
+    json.dump({"1": {"id": "1", "russian": "Ковбой Бибоп", "episodes": 12, "status": "released", "by": "A", "at": 5, "votes": {"A": 1, "B": 1}}}, f)
+q = call("GET", "/queue", A)[1]
+ok("старая очередь перешла в \"Вместе\" на всех, оценки целы", [(x["name"], x["people"], x["items"][0]["votes"], x["items"][0]["state"]) for x in q["lists"]] == [("Вместе", ["A", "B", "C"], {"A": 1, "B": 1}, "next")])
+
+
+def queue(ck, **body):
+    s, d = call("POST", "/queue", ck, body)[:2]
+    return (s, d, {x["id"]: x for x in d.get("lists", [])}.get(d.get("list")))
+
+
+s, d, duo = queue(B, action="new", name="  Вечером   вдвоём ", people=["A", "нет такого"])
+D = duo["id"]
+ok("новая очередь: название и состав, создатель внутри", (duo["name"], duo["people"], duo["by"]) == ("Вечером вдвоём", ["A", "B"], "B"))
+ok("без названия не создаётся", queue(B, action="new", name=" ", people=[])[0] == 400)
+links = "вот https://shikimori.io/animes/z5114-fma и https://shikimori.one/animes/16498-attack-on-titanhttps://shikimori.io/animes/1 https://shikimori.io/animes/5114"
+s, d, x = queue(B, action="add", list=D, text=links)
+ok("ссылки пачкой: добавились 3, повтор не задвоился", d["added"] == 3 and [i["id"] for i in x["items"]] == ["5114", "16498", "1"] and all(i["votes"] == {"B": 1} for i in x["items"]))
+s, d, x = queue(A, action="add", list=D, id="5114")
+ok("уже в очереди - не затирает", d["added"] == 0 and d["already"] == 1 and x["items"][0]["by"] == "B")
+ok("то же аниме в двух очередях независимо", queue(A, action="add", list="all", id="5114")[1]["added"] == 1)
+s, d, x = queue(B, action="add", list=D, text="/animes/52991 /animes/777 /animes/999")
+ok("скрытое на Shikimori тоже добавляется, лишнее посчитано", (d["added"], d["missed"]) == (2, 1) and next(i for i in x["items"] if i["id"] == "777")["russian"] == "Скрытое")
+ok("и открывается", call("GET", "/anime/api/anime/777", B)[1].get("episodes_total") == 13)
+ok("чужую очередь видно, менять нельзя", D in [i["id"] for i in call("GET", "/queue", C)[1]["lists"]] and [queue(C, action=k, list=D, id="1", vote=1, state="done", name="x", people=[])[0] for k in ("vote", "state", "remove", "edit", "delete")] == [400] * 5)
+ok("своя очередь первой", [i["id"] for i in call("GET", "/queue", C)[1]["lists"]] == ["all", D])
 codes = []
-ts = [threading.Thread(target=lambda *x: codes.append(call(*x)[0]), args=("POST", "/queue", ck, {"action": "vote", "id": i, "vote": v})) for ck, v in ((A, 1), (C, -1)) for i in ("5114", "16498", "1")]
+ts = [threading.Thread(target=lambda *z: codes.append(call(*z)[0]), args=("POST", "/queue", ck, {"action": "vote", "list": "all", "id": i, "vote": v})) for ck, v in ((A, 1), (B, 1), (C, -1)) for i in ("5114", "1")]
 ts += [threading.Thread(target=lambda: codes.append(call("GET", "/queue", B)[0])) for _ in range(12)]
 [t.start() for t in ts], [t.join() for t in ts]
-q = call("GET", "/queue", C)[1]
-ok(f"голоса сразу от двоих не теряются {sorted(set(codes))}", set(codes) == {200} and all(i["votes"] == {"A": 1, "B": 1, "C": -1} for i in q["items"]) and q["me"] == "C" and q["people"] == ["A", "B", "C"])
-call("POST", "/queue", C, {"action": "vote", "id": "1", "vote": 0})
-q = call("POST", "/queue", A, {"action": "remove", "id": "16498"})[1]
-ok("голос снимается, аниме убирается", {i["id"]: i["votes"] for i in q["items"]} == {"5114": {"A": 1, "B": 1, "C": -1}, "1": {"A": 1, "B": 1}})
-ok("без ссылок - понятная ошибка", call("POST", "/queue", A, {"action": "add", "text": "просто текст"})[0] == 400)
+q = call("GET", "/queue", C)[1]["lists"][0]
+ok(f"голоса сразу от троих не теряются {sorted(set(codes))}", set(codes) == {200} and all(i["votes"] == {"A": 1, "B": 1, "C": -1} for i in q["items"]))
+x = queue(A, action="vote", list="all", id="1", vote=0)[2]
+ok("голос снимается", next(i for i in x["items"] if i["id"] == "1")["votes"] == {"B": 1, "C": -1})
+ok("без ссылок - понятная ошибка", queue(A, action="add", list=D, text="просто текст")[0] == 400)
+item = lambda lid, aid: next(i for x in call("GET", "/queue", A)[1]["lists"] if x["id"] == lid for i in x["items"] if i["id"] == aid)
+queue(A, action="state", list=D, id="16498", state="watching", step=3)
+ok("статус и серия ставятся вручную", (item(D, "16498")["state"], item(D, "16498")["ep"]) == ("watching", 3))
+queue(A, action="state", list=D, id="16498", step=99)
+ok("серий не больше, чем есть", item(D, "16498")["ep"] == 12)
+ok("чужой статус не проходит", queue(A, action="state", list=D, id="16498", state="x")[0] == 400 and queue(A, action="state", list=D, id="16498", step="3")[0] == 400)
+queue(A, action="state", list=D, id="16498", state="done")
+ok("досмотрели", (item(D, "16498")["state"], item(D, "16498")["ep"]) == ("done", 12))
+
+# серия двигается сама, когда смотрят в комнате
+rid = call("POST", "/room", A, {"key": "k", "member": "m1", "name": "A", "state": {"anime_id": "5114", "ep": "1", "position": 0, "playing": True, "rate": 1}})[1]["id"]
+
+
+def prog(ck, aid, ep, mark=True):
+    call("POST", "/data/progress", ck, {"id": aid, "title": "x", "ep": ep, "time": 5, "duration": 99, "mark_watched": mark, "room": rid})
+
+
+prog(A, "5114", "1")
+ok("один в комнате - очередь стоит", item(D, "5114")["state"] == "next")
+with m.room_get(rid)["cond"]:
+    m.room_get(rid)["members"]["m2"] = {"name": "B", "user": "", "seen": time.time(), "last_post": time.time()}
+prog(A, "5114", "2")
+ok("гость без логина с именем друга не считается", item(D, "5114")["state"] == "next")
+with m.room_get(rid)["cond"]:
+    m.room_get(rid)["members"]["m1"]["user"] = "owner"
+    m.room_get(rid)["members"]["m2"].update(user="b", away=True)
+prog(A, "5114", "2")
+ok("друг ушёл на другую страницу - тоже", item(D, "5114")["state"] == "next")
+with m.room_get(rid)["cond"]:
+    m.room_get(rid)["members"]["m2"]["away"] = False
+prog(A, "5114", "2", False)
+ok("начали вдвоём - \"смотрим\", серия ещё не засчитана", (item(D, "5114")["state"], item(D, "5114")["ep"]) == ("watching", 0))
+prog(A, "5114", "2"), prog(B, "5114", "1")
+ok("досмотрели - серия сдвинулась и назад не идёт", item(D, "5114")["ep"] == 2)
+ok("очередь на троих, где то же аниме, не тронута: смотрят вдвоём", item("all", "5114")["ep"] == 0)
+with m.room_get(rid)["cond"]:
+    m.room_get(rid)["members"]["m2"]["user"] = "c"
+prog(A, "5114", "9")
+ok("смотрю с другим другом - очередь этой пары стоит", item(D, "5114")["ep"] == 2 and item("all", "5114")["ep"] == 9)
+with m.room_get(rid)["cond"]:
+    m.room_get(rid)["members"]["m2"]["user"] = "b"
+x = queue(B, action="state", list=D, id="5114", state="watching", step=1)[2]
+ok("\"+ серия\" считает от сервера", item(D, "5114")["ep"] == 3)
+prog(B, "5114", "12")
+ok("последняя серия - \"посмотрели\"", item(D, "5114")["state"] == "done")
+prog(A, "16498", "1")
+ok("досмотренное заново не открывается", item(D, "16498")["state"] == "done")
+x = queue(B, action="edit", list=D, name="Наше", people=["C"])[2]
+ok("переименовали и сменили состав, оценка ушедшего снята", (x["name"], x["people"]) == ("Наше", ["B", "C"]) and all("A" not in i["votes"] for i in x["items"]))
+x = queue(B, action="remove", list=D, id="1")[2]
+ok("аниме убирается", "1" not in [i["id"] for i in x["items"]])
+ok("очередь удаляется", queue(C, action="delete", list=D)[0] == 200 and D not in [i["id"] for i in call("GET", "/queue", A)[1]["lists"]])
+
+# оценка
+r = call("POST", "/shikimori/rate", A, {"id": "16498", "score": 9})[1]["rate"]
+ok("оценка уходит на Shikimori, статус прежний", r["score"] == 9 and next(x for x in RATES.values() if x["user_id"] == 101 and x["target_id"] == 16498)["score"] == 9 and rate("A", "16498")[0] == "watching")
+ok("снять оценку у того, чего в списке нет, - ничего не создаёт", call("POST", "/shikimori/rate", A, {"id": "5114", "score": 0})[0] == 200 and rate("A", "5114") is None)
+call("POST", "/shikimori/rate", A, {"id": "5114", "score": 7})
+ok("оценка того, чего нет в списке, - просмотрено", rate("A", "5114")[0] == "completed")
+FAIL["down"] = True
+call("POST", "/data/settings", A, {"shiki_sync": True})
+watch(A, "16498", "8")
+until(lambda: "16498" in m.shiki_auth()["pending"]["owner"])
+time.sleep(0.4)
+FAIL["down"] = False
+call("POST", "/shikimori/rate", A, {"id": "16498", "score": 8})
+m._push_wake.set()
+ok("оценка не отменяет отложенную серию", until(lambda: rate("A", "16498") == ("watching", 8)))
+ok("оценка только 0-10", [call("POST", "/shikimori/rate", A, {"id": "16498", "score": z})[0] for z in (11, -1, "9", 5.5)] == [400] * 4)
 
 # --- по замечаниям ревью
 try:
@@ -344,8 +438,6 @@ ev("rate", now + 0.2, rate=1.5)
 st = ev("pause", now + 0.1, position=5)
 ok("пауза, которую обогнала смена скорости, не теряется", st["playing"] is False and st["rate"] == 1.5)
 ok("а опоздавшая старая скорость отбрасывается", ev("rate", now, rate=1.25)["rate"] == 1.5)
-q = call("POST", "/queue", B, {"action": "add", "text": "/animes/52991 /animes/1 /animes/999"})[1]
-ok("итог пачки: добавлено, было, не нашлось", (q["added"], q["already"], q["missed"]) == (1, 1, 1))
 os.rename(m.USERS_FILE, m.USERS_FILE + ".x")
 ok("файл логинов пропал - вход закрыт всем", [call("GET", "/data", ck)[0] for ck in (A, old, "")] == [401] * 3 and login("", "общий")[0] == 403 and login("A", "pwA")[0] == 403)
 m.user_save("C", "pwC4", False)
