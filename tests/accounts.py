@@ -466,6 +466,37 @@ call("POST", "/data/watched", A, {"id": "1", "ep": "6", "watched": False})
 ok("сняли отметку с неё самой - не отправляется", until(lambda: "1" not in m.shiki_auth()["pending"]["owner"]))
 FAIL["down"] = False
 
+# --- отметка в очереди уходит на Shikimori тому, кто нажал
+for x in [r for r in RATES.values() if r["target_id"] in (5114, 52991)]:
+    del RATES[x["id"]]
+m._pushed.clear()
+call("GET", connect(B, "B")[1], B)
+for ck in (A, B):
+    call("POST", "/data/settings", ck, {"shiki_sync": True})
+QS = queue(A, action="new", name="Отметки", people=["B"])[2]["id"]
+queue(A, action="add", list=QS, text="/animes/5114 /animes/52991")
+queue(A, action="state", list=QS, id="5114", state="watching")
+ok("\"Начали смотреть\" - на Shikimori \"смотрю\"", until(lambda: rate("A", "5114") == ("watching", 0)))
+queue(A, action="state", list=QS, id="5114", state="watching", step=1), queue(A, action="state", list=QS, id="5114", state="watching", step=1)
+ok("\"+ серия\" двигает и там", until(lambda: rate("A", "5114") == ("watching", 2)))
+queue(A, action="state", list=QS, id="5114", state="watching", step=-1)
+ok("\"−\" возвращает лишнюю", until(lambda: rate("A", "5114") == ("watching", 1)))
+time.sleep(0.4)
+ok("друга чужое нажатие не трогает", rate("B", "5114") is None)
+queue(A, action="state", list=QS, id="5114", state="dropped")
+ok("\"Бросили\" - брошено", until(lambda: rate("A", "5114") == ("dropped", 1)))
+queue(A, action="state", list=QS, id="5114", state="watching")
+ok("\"Вернуть\" - снова смотрю", until(lambda: rate("A", "5114") == ("watching", 1)))
+queue(A, action="state", list=QS, id="5114", state="done")
+ok("\"Досмотрели\" - просмотрено", until(lambda: rate("A", "5114") == ("completed", 12)))
+queue(A, action="state", list=QS, id="5114", state="watching", step=-3), queue(A, action="state", list=QS, id="5114", state="dropped")
+time.sleep(0.6)
+ok("просмотренное очередь не портит", rate("A", "5114") == ("completed", 12))
+call("POST", "/data/settings", B, {"shiki_sync": False})
+queue(B, action="state", list=QS, id="52991", state="watching", step=2), queue(B, action="state", list=QS, id="52991", state="dropped")
+time.sleep(0.6)
+ok("отметки выключены - очередь на Shikimori не пишет", rate("B", "52991") is None)
+
 # Одно соединение на много запросов, как у Caddy: отказ не должен портить следующий запрос, он может быть чужим
 def after_refusal(path, headers, body):
     c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)

@@ -27,6 +27,6 @@ MEDIA=http://127.0.0.1:8900 CDP_PORT=9335 node tests/sync.mjs
 ## Логины, Shikimori и очередь
 
 ```sh
-uv run tests/accounts.py                       # 87 проверок на поддельном Shikimori, около 20 с, настоящие списки не трогает
+uv run tests/accounts.py                       # 96 проверок на поддельном Shikimori, около 20 с, настоящие списки не трогает
 uv run tests/accounts.py --serve               # поднять сайт с тремя логинами и поддельным Shikimori на 8811
 ```

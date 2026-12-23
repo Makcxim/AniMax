@@ -1996,11 +1996,14 @@ def _push_one(user: str, anime_id: str, ep: int) -> None:
     a = shiki_anime(anime_id)
     total = a.get("episodes") or 0
     cur = shiki_rate(user, anime_id) or {}
-    if total and ep > total or cur.get("status") == "completed" or ep <= (cur.get("episodes") or 0) and cur.get("status") != "planned":
+    last = bool(total and ep >= total and a.get("status") == "released")
+    if total and ep > total or cur.get("status") == "completed":
+        return
+    if cur.get("status") in ("watching", "rewatching") and ep <= (cur.get("episodes") or 0) and not (last and cur["status"] == "watching"):
         return
     fields = {"episodes": max(ep, cur.get("episodes") or 0)}
     if cur.get("status") != "rewatching":
-        fields["status"] = "completed" if total and ep >= total and a.get("status") == "released" else "watching"
+        fields["status"] = "completed" if last else "watching"
     shiki_rate_set(user, anime_id, fields)
 
 
@@ -2133,6 +2136,31 @@ def queue_edit(user: str, body: dict) -> dict:
             it.update(state=state, ep=min(max(0, it["ep"] + step), total or 5000))
         queue_save(q)
     return {**queue_public(user), "list": lid, "added": len(fresh), "already": len(added) - len(fresh), "missed": len(ids) - len(added)}
+
+
+def queue_to_shiki(user: str, it: dict, step: int) -> None:
+    """Отметил в очереди - то же и на Shikimori, но только у того, кто нажал: чужие списки чужим нажатием не меняются.
+    Кто смотрел в комнате, тому серия отмечается сама."""
+    if it["state"] == "done" or it["state"] == "watching" and step >= 0:
+        shiki_push(user, it["id"], str(it.get("episodes") or it["ep"]) if it["state"] == "done" else str(it["ep"]))
+        return
+    if it["state"] not in ("watching", "dropped") or user not in shiki_auth()["tokens"]:
+        return
+    if (load_data(user).get("settings") or {}).get("shiki_sync") is False:
+        return
+
+    def fix():
+        try:
+            with _rate_lock:
+                _push_drop(user, it["id"])
+                cur = shiki_rate(user, it["id"]) or {}
+                if it["state"] == "dropped" and cur.get("status") not in ("completed", "rewatching", "dropped"):
+                    shiki_rate_set(user, it["id"], {"status": "dropped", "episodes": max(it["ep"], cur.get("episodes") or 0)})
+                elif it["state"] == "watching" and cur.get("status") == "watching" and cur.get("episodes") == it["ep"] - step:
+                    shiki_rate_set(user, it["id"], {"episodes": it["ep"]})  # "+ серия" нажали лишний раз и вернули
+        except Exception as e:
+            print("Очередь не ушла на Shikimori:", repr(e), flush=True)
+    threading.Thread(target=fix, daemon=True).start()
 
 
 def queue_progress(user: str, body: dict) -> None:
@@ -2986,7 +3014,12 @@ class AnimeHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 print("Очередь не сдвинулась:", repr(e), flush=True)  # историю из-за этого не терять
         if rel == "/api/queue":
-            self._send_json(queue_edit(user, body))
+            out = queue_edit(user, body)
+            if body.get("action") == "state":
+                for it in next(x["items"] for x in out["lists"] if x["id"] == out["list"]):
+                    if it["id"] == str(body.get("id")):
+                        queue_to_shiki(user, it, body.get("step", 0))
+            self._send_json(out)
             return
         if rel == "/api/shikimori/client" and user == OWNER:
             with _shiki_auth_lock:

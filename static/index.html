@@ -3022,7 +3022,15 @@ function queueVoteBtns(l, it){
     return b;
   });
 }
-function queueSet(l, it, state, step = 0){ return queueEdit({ action: 'state', list: l.id, id: String(it.id), state, step }); }
+async function queueSet(l, it, to, step = 0){
+  if(!await queueEdit({ action: 'state', list: l.id, id: String(it.id), state: to, step })) return;
+  // Сервер отмечает то же на моём Shikimori: показываем сразу, через пару секунд придёт настоящее
+  const mine = queueRate(it, state.queue.me), now = l.id && queueLists().find(x => x.id === l.id)?.items.find(x => String(x.id) === String(it.id));
+  if(!shikiLinked() || state.data.settings?.shiki_sync === false || !mine || !now || to === 'next') return;
+  if(mine.status !== 'completed') Object.assign(mine, to === 'done' ? { status: 'completed', episodes: queueTotal(now) || mine.episodes } : { status: to, episodes: step < 0 ? now.ep : Math.max(now.ep, mine.episodes || 0) });
+  renderQueue();
+  setTimeout(() => { state.socialAt = 0; if(state.tab === 'social') loadSocial(false); }, 3000);
+}
 // Страница аниме: где уже лежит и куда добавить
 function renderQueueBtns(){
   const box = document.getElementById('queueBtns');
@@ -3097,7 +3105,7 @@ function renderQueue(){
     return;
   }
   if(!l.items.length){ grid.innerHTML = emptyStateHtml('🍿', `В "${l.name}" пусто`, 'Вставь ссылки с Shikimori выше или нажми "+" на любой карточке.'); return; }
-  const seen = (it, n) => { const r = queueRate(it, n); return r && r.status !== 'planned' ? formatSocialStatusLine(r, it) : ''; };
+  const seen = (it, n, all) => { const r = queueRate(it, n); return r && (all || r.status !== 'planned') ? formatSocialStatusLine(r, it) : ''; };
   const next = it => it.state === 'next', against = it => Object.values(it.votes).includes(-1), all = it => l.people.every(n => it.votes[n] === 1);
   const done = it => next(it) && queueSeenByAll(l, it);
   const groups = [['Смотрим сейчас', it => it.state === 'watching'], ...(mine ? [['Оцени', it => next(it) && !done(it) && !it.votes[q.me]]] : []),
@@ -3116,9 +3124,9 @@ function renderQueue(){
         ...(watching ? { startEp: queueNextEp(it), bottomBadge: `${it.ep} из ${tot || '?'}`, progressPct: tot ? Math.round(it.ep / tot * 100) : 0 } : {}),
         onRemove: mine ? () => { if(confirm(`Убрать "${it.russian || it.name}" из очереди "${l.name}"?`)) queueEdit({ action: 'remove', list: l.id, id: String(it.id) }); } : null,
         socialLines: l.people.filter(n => !vote || n !== q.me).map(n => {
-          const v = it.votes[n], mark = seen(it, n);
+          const v = it.votes[n], mark = seen(it, n, !vote);
           return { nick: n, status: vote ? { 1: 'completed', '-1': 'dropped' }[v] || 'on_hold' : queueRate(it, n)?.status || 'on_hold',
-            text: vote ? [{ 1: 'за', '-1': 'против' }[v] || 'ещё нет оценки', mark].filter(Boolean).join(', ') : mark || 'на Shikimori не отмечено' };
+            text: vote ? [{ 1: 'за', '-1': 'против' }[v] || 'ещё нет оценки', mark].filter(Boolean).join(', ') : mark || 'нет в списке на Shikimori' };
         }) });
       if(mine){
         const info = card.querySelector('.info');
