@@ -454,7 +454,7 @@ def fetch_bytes(url: str, headers: dict = None, via: str = None, timeout: float 
     parsed = urllib.parse.urlsplit(url)
     domain = (parsed.hostname or "").lower()
     routes = [via] if via in SOCKS_PROXIES else get_route_order_for_domain(domain)
-    last_err = None
+    last_err = missing = None
     req_headers = {"Accept-Encoding": "gzip"}
     if headers:
         req_headers.update(headers)
@@ -477,6 +477,8 @@ def fetch_bytes(url: str, headers: dict = None, via: str = None, timeout: float 
                 remember_route_for_domain(domain, r)
                 return raw, final_url, r
             last_err = ConnectionError(f"HTTP {status} from {url} via {r}")
+            if status == 404:
+                missing = last_err
         except Exception as e:
             last_err = e
             if conn:
@@ -484,7 +486,8 @@ def fetch_bytes(url: str, headers: dict = None, via: str = None, timeout: float 
                     conn.close()
                 except Exception:
                     pass
-    raise last_err or ConnectionError(f"Failed to fetch {url}")
+    # Сайт ответил "нет такого" - это ответ, а сбой следующего выхода его не отменяет
+    raise missing or last_err or ConnectionError(f"Failed to fetch {url}")
 
 
 def fetch_text(url: str, headers: dict = None, via: str = None, timeout: float = 12):

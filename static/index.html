@@ -879,9 +879,324 @@ button.chip:hover{border-color:var(--accent);color:#fff}
   #settingsModal .modal-box,#genreModal .modal-box{max-width:none;border-radius:18px 18px 0 0}
   #genreModal{padding:0;align-items:flex-end}
 }
+/* --- Design polish --- */
+.ico{
+  width:16px;height:16px;fill:none;stroke:currentColor;
+  stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;
+  flex-shrink:0;display:inline-block;vertical-align:middle;
+}
+.ico-lg{width:20px;height:20px}
+.ico-sm{width:14px;height:14px}
+
+:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}
+button:focus-visible,input:focus-visible,select:focus-visible{border-color:var(--accent2)}
+
+/* 6. Brand logo without gap */
+.brand{gap:9px}
+.brand .brand-name{display:inline-flex;align-items:baseline;gap:0;color:#fff}
+.brand .brand-name span{color:var(--accent2)}
+.ico-fill{fill:currentColor;stroke:none}
+.ico-chev{stroke-width:2.2;color:var(--muted)}
+.genre-btn,.more-btn{padding-right:10px}
+.genre-btn.on .ico-chev,.genre-btn:hover .ico-chev,.more-btn:hover .ico-chev,.voice-dd-btn:hover .ico-chev{color:currentColor}
+.voice-dd-btn span{min-width:0}
+.nav button{white-space:nowrap;flex-shrink:0}
+@media(max-width:1100px){
+  header{gap:12px}
+  .nav button{padding:8px 9px;font-size:13px}
+  .header-right{min-width:0}
+}
+
+/* 7. Unified custom selects */
+select{
+  appearance:none;-webkit-appearance:none;
+  padding:8px 32px 8px 12px;
+  background-color:var(--bg3);
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238e96ad' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;
+  background-position:right 10px center;
+  background-size:14px 14px;
+  cursor:pointer;
+  text-overflow:ellipsis;
+}
+select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
+
+/* 1. Unified switches for all checkboxes */
+.toggle{gap:9px;color:var(--text);font-size:13px}
+.toggle input[type=checkbox],
+.set-row input[type=checkbox]{
+  appearance:none;-webkit-appearance:none;
+  position:relative;
+  width:40px;height:22px;padding:0;margin:0;
+  border-radius:999px;
+  background:var(--bg4);
+  border:1px solid var(--border-hi);
+  cursor:pointer;flex-shrink:0;
+  transition:background .18s ease, border-color .18s ease;
+}
+.toggle input[type=checkbox]::before,
+.set-row input[type=checkbox]::before{
+  content:'';position:absolute;top:50%;left:7px;
+  width:1.5px;height:8px;border-radius:2px;
+  background:rgba(255,255,255,.75);
+  transform:translateY(-50%);opacity:0;
+  transition:opacity .15s ease;
+}
+.toggle input[type=checkbox]::after,
+.set-row input[type=checkbox]::after{
+  content:'';position:absolute;top:2px;left:2px;
+  width:16px;height:16px;border-radius:50%;
+  background:var(--muted);
+  transition:transform .18s ease, background .18s ease;
+}
+.toggle input[type=checkbox]:checked,
+.set-row input[type=checkbox]:checked{
+  background:var(--accent);border-color:var(--accent);
+}
+.toggle input[type=checkbox]:checked::before,
+.set-row input[type=checkbox]:checked::before{opacity:1}
+.toggle input[type=checkbox]:checked::after,
+.set-row input[type=checkbox]:checked::after{
+  transform:translateX(18px);background:#fff;
+}
+.toggle input[type=checkbox]:disabled,
+.set-row input[type=checkbox]:disabled{opacity:.55;cursor:not-allowed}
+
+/* Queue form people: selectable chips with check */
+.q-who{gap:6px}
+.q-who .toggle{
+  gap:7px;padding:6px 12px 6px 8px;border-radius:999px;
+  background:var(--bg3);border:1px solid var(--border);
+  color:var(--muted);font-size:13px;font-weight:500;
+  transition:background .15s, border-color .15s, color .15s;
+}
+.q-who .toggle:hover{border-color:var(--border-hi);color:var(--text)}
+.q-who .toggle:has(input:checked){
+  background:rgba(124,92,255,.2);border-color:var(--accent);color:#fff;
+}
+.q-who .toggle input[type=checkbox]{
+  width:16px;height:16px;border-radius:50%;
+  background:var(--bg2);border:1px solid var(--border-hi);
+}
+.q-who .toggle input[type=checkbox]::before{display:none}
+.q-who .toggle input[type=checkbox]::after{
+  content:'';top:3px;left:5px;width:4px;height:7px;border-radius:0;
+  background:transparent;
+  border-right:2px solid #fff;border-bottom:2px solid #fff;
+  transform:rotate(40deg) scale(0);
+}
+.q-who .toggle input[type=checkbox]:checked{
+  background:var(--accent);border-color:var(--accent);
+}
+.q-who .toggle input[type=checkbox]:checked::after{
+  transform:rotate(40deg) scale(1);background:transparent;
+}
+
+/* 2. Participants panel in "Вместе" */
+.participants-panel{padding:14px 16px;gap:12px}
+.part-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 18px}
+.part-users-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:1 1 320px;min-width:0}
+.part-controls{
+  display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;
+  padding-top:10px;border-top:1px solid var(--border);
+}
+.part-toggles{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px}
+.user-pill{padding:4px 8px 4px 5px;gap:7px}
+.user-pill .pill-actions{
+  display:inline-flex;align-items:center;gap:2px;
+  margin-left:2px;padding-left:5px;border-left:1px solid var(--border);
+}
+.user-pill .pill-rw{
+  width:22px;height:22px;padding:0;border-radius:50%;
+  display:inline-flex;align-items:center;justify-content:center;
+  font-size:12px;opacity:.55;
+}
+.user-pill .pill-rw:hover{opacity:1;background:rgba(255,255,255,.08)}
+.user-pill .pill-rw.on{opacity:1;color:var(--accent2);background:rgba(124,92,255,.2)}
+.user-pill .pill-rm{width:22px;height:22px;font-size:11px;background:transparent}
+
+/* 3. Toolbars: left-aligned, uniform height */
+.toolbar{justify-content:flex-start;gap:8px;align-items:center}
+.toolbar-group{gap:8px;align-items:center}
+.toolbar input[type=search],
+.toolbar input:not([type=checkbox]),
+.toolbar select,
+.toolbar button{height:38px;padding-top:0;padding-bottom:0}
+.toolbar input[type=search]{flex:1 1 220px;max-width:360px;min-width:180px}
+#queueTools{justify-content:flex-start}
+#queueTools input{flex:1 1 260px;max-width:520px;min-width:180px}
+
+/* 4. Single-row tabs in "Вместе" */
+#socialTabs{
+  flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;
+  gap:6px;padding-bottom:2px;
+}
+#socialTabs::-webkit-scrollbar{display:none}
+#socialTabs.fade-r{-webkit-mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 48px),transparent 100%);mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 48px),transparent 100%)}
+#socialTabs.fade-l{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 28px,#000 100%);mask-image:linear-gradient(to right,transparent 0,#000 28px,#000 100%)}
+#socialTabs.fade-l.fade-r{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 28px,#000 calc(100% - 48px),transparent 100%);mask-image:linear-gradient(to right,transparent 0,#000 28px,#000 calc(100% - 48px),transparent 100%)}
+#socialTabs button{
+  flex:0 0 auto;white-space:nowrap;
+  padding:7px 12px;font-size:12.5px;
+}
+
+/* 7b. Settings row alignment */
+.set-row>span{flex:1 1 auto}
+.set-row>button{flex-shrink:0}
+.set-row select{min-width:185px;max-width:250px}
+
+/* 9. Compact queue card buttons */
+.card .q-btns{display:flex;gap:5px;margin-top:5px}
+.card .q-btns button{
+  flex:1 1 auto;min-width:0;padding:5px 6px;font-size:12px;
+  border-radius:7px;line-height:1.2;gap:4px;white-space:nowrap;
+}
+.card .q-btns button.q-btn-minus{flex:0 0 34px;padding-left:0;padding-right:0}
+.card .q-btns button.q-btn-plus{flex:1 1 auto;box-shadow:none;font-weight:600}
+.card .q-btns button.primary:hover{background:var(--accent2);border-color:var(--accent2);transform:none}
+.card .q-btns.q-btns-sub button{
+  background:rgba(255,255,255,.04);color:var(--muted);
+}
+.card .q-btns.q-btns-sub button:hover{color:#fff;background:var(--bg4)}
+
+/* Poster badge vs overlay buttons */
+.card .poster:has(.card-q) .badge.bottom{max-width:calc(100% - 54px)}
+.card .poster:has(.card-rm) .badge.right{transition:opacity .15s}
+.card:hover .poster:has(.card-rm) .badge.right{opacity:0}
+@media(hover:none){ .card .poster:has(.card-rm) .badge.right{opacity:0;pointer-events:none} }
+
+/* Player & UI icon buttons */
+.cp-big{display:flex;align-items:center;justify-content:center;padding:0 0 0 3px}
+.cp-big .ico{width:30px;height:30px;fill:currentColor;stroke:none}
+#cpPlayBtn .ico{fill:currentColor;stroke:none}
+#cpVoiceBtn,#cpEpBtn,#cpQualBtn{display:inline-block;line-height:34px;text-align:center}
+.cp-btn .ico{width:17px;height:17px}
+.cp-unmute{display:inline-flex;align-items:center;gap:6px}
+.cp-unmute.hidden{display:none}
+.cp-float-btn{display:inline-flex;align-items:center;gap:6px}
+.room-bar>span,.room-bar button,.room-act,.room-wait{display:inline-flex;align-items:center;gap:5px}
+.legend-item .ico{color:var(--muted)}
+.empty-state .empty-icon{
+  width:48px;height:48px;border-radius:14px;background:var(--bg3);
+  border:1px solid var(--border);display:inline-flex;align-items:center;
+  justify-content:center;color:var(--muted);opacity:1;
+}
+.empty-state .empty-icon .ico{width:24px;height:24px}
+.bottom-nav button{position:relative}
+.bottom-nav button .bn-ico{display:inline-flex;align-items:center;justify-content:center;height:20px}
+.bottom-nav button .bn-ico .ico{width:19px;height:19px}
+.bottom-nav .q-cnt{
+  position:absolute;top:4px;left:50%;margin:0;transform:translateX(6px);
+  min-width:16px;height:16px;line-height:16px;padding:0 4px;font-size:10px;
+}
+
+@media(max-width:768px){
+  .toolbar button,.toolbar input:not([type=checkbox]),.toolbar select,
+  .actions button,.actions select,
+  .bar button,.bar input:not([type=checkbox]),.bar select,
+  .page-head button,
+  .q-chips button,
+  .player-footer button,
+  .tabs button,
+  .modal-box button,.modal-box input:not([type=checkbox]),.modal-box select{min-height:40px}
+  .modal-box .icon-btn,
+  .modal-box .genre-list button{min-height:0}
+  .modal-box .settings-chip button{min-height:32px}
+  .player-footer .i-btn{min-height:0;width:34px;height:34px}
+  .toolbar input[type=search],
+  .toolbar input:not([type=checkbox]),
+  .toolbar select,
+  .toolbar button{height:40px;min-height:40px}
+  .toolbar input[type=search],
+  #queueTools input{flex:1 1 100%;max-width:none;min-width:0}
+  .toolbar-group{width:100%}
+  .toolbar-group>*{flex:1 1 auto;min-width:0}
+  .fresh-at{margin-left:0;margin-right:auto}
+  .part-controls{gap:10px}
+  .set-row{flex-wrap:nowrap;gap:12px}
+  .set-row:has(select){flex-wrap:wrap;gap:8px 12px}
+  .set-row select{min-width:0;max-width:none;width:100%}
+  .user-pill .pill-rw,.user-pill .pill-rm{width:28px;height:28px;min-width:28px;min-height:28px}
+  #cpVoiceBtn,#cpEpBtn,#cpQualBtn{line-height:40px}
+
+  /* 3. Detail hero & actions grid on mobile */
+  .detail-hero{
+    grid-template-columns:92px minmax(0,1fr);
+    gap:0 12px;padding:12px;align-items:start;
+  }
+  .detail-poster{grid-column:1;grid-row:1 / 6;width:92px;max-width:none}
+  .detail-meta{display:contents}
+  .detail-meta>h1{grid-column:2;grid-row:1;font-size:18px;margin-bottom:5px;min-width:0}
+  .detail-meta>.orig{grid-column:2;grid-row:2;font-size:13px;margin-bottom:7px;min-width:0}
+  .detail-meta>.chips{grid-column:2;grid-row:3;margin-bottom:7px;min-width:0}
+  .detail-meta>.desc{grid-column:2;grid-row:4;font-size:13px;min-width:0}
+  .detail-meta>.desc-more{grid-column:2;grid-row:5;justify-self:start;margin-top:4px;min-height:0}
+  .detail-meta>.actions{
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:8px;width:100%;grid-column:1 / -1;grid-row:6;
+    margin-top:12px;padding-top:0;
+  }
+  .detail-meta>.actions #watchBtn{grid-column:1 / -1;grid-row:1}
+  .detail-meta>.actions #rateSel{grid-column:1;grid-row:2}
+  .detail-meta>.actions #scoreSel{grid-column:2;grid-row:2}
+  .detail-meta>.actions #queueBtns{grid-column:1 / -1;grid-row:3}
+  .detail-meta>.actions #queueBtns:empty{display:none}
+  .detail-meta>.actions>select:not(#rateSel):not(#scoreSel){grid-column:1 / -1;grid-row:4}
+  .detail-meta>.actions button,
+  .detail-meta>.actions select{width:100%;min-width:0;min-height:40px}
+  .detail-meta>.actions select{
+    font-size:12px;padding:8px 20px 8px 8px;
+    background-position:right 5px center;background-size:12px 12px;
+  }
+  #queueBtns{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  #queueBtns button,#queueBtns select{width:auto;flex:1 1 auto}
+
+  .card .q-btns button{min-height:34px;padding:5px 5px;font-size:11px}
+  .card .q-btns button.q-btn-minus{flex:0 0 36px;padding-left:0;padding-right:0}
+  .bottom-nav button{min-height:44px}
+}
+/* Клик попадает в кнопку, а не в иконку: иконка пуска перерисовывается несколько раз в секунду */
+.ico{pointer-events:none}
+@media(max-width:768px){ input[type=checkbox],input[type=range]{min-height:0} }
+@media(max-width:768px){ .toolbar input[type=search],#queueTools input{flex:1 1 150px} }
 </style>
 </head>
 <body>
+<svg class="hidden" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="ico-home" viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/></symbol>
+  <symbol id="ico-catalog" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="ico-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19.5c.8-3 3.2-4.5 6.5-4.5s5.7 1.5 6.5 4.5"/><circle cx="17" cy="9" r="2.5"/><path d="M17 14.5c2.2 0 4 1.1 4.6 3.5"/></symbol>
+  <symbol id="ico-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></symbol>
+  <symbol id="ico-star" viewBox="0 0 24 24"><path d="M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5-4.7-4.6 6.5-.9z"/></symbol>
+  <symbol id="ico-playlist" viewBox="0 0 24 24"><path d="M4 6h12M4 11h12M4 16h8"/><path d="M16 14.5l5 3-5 3z"/></symbol>
+  <symbol id="ico-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></symbol>
+  <symbol id="ico-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.6 1.6 0 0 0-1.4 1z"/></symbol>
+  <symbol id="ico-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></symbol>
+  <symbol id="ico-play" viewBox="0 0 24 24"><path d="M6.5 4.8l12.5 7.2-12.5 7.2z"/></symbol>
+  <symbol id="ico-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1"/><rect x="14" y="4.5" width="4" height="15" rx="1"/></symbol>
+  <symbol id="ico-prev" viewBox="0 0 24 24"><path d="M6 5v14"/><path d="M18 6l-9 6 9 6z"/></symbol>
+  <symbol id="ico-next" viewBox="0 0 24 24"><path d="M18 5v14"/><path d="M6 6l9 6-9 6z"/></symbol>
+  <symbol id="ico-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5 10-11"/></symbol>
+  <symbol id="ico-vol-high" viewBox="0 0 24 24"><path d="M4 9.5h4.2L13.5 5v14l-5.3-4.5H4z"/><path d="M17 8.5a5 5 0 0 1 0 7"/><path d="M19.5 6a8.5 8.5 0 0 1 0 12"/></symbol>
+  <symbol id="ico-vol-low" viewBox="0 0 24 24"><path d="M4 9.5h4.2L13.5 5v14l-5.3-4.5H4z"/><path d="M17 9a4.5 4.5 0 0 1 0 6"/></symbol>
+  <symbol id="ico-vol-mute" viewBox="0 0 24 24"><path d="M4 9.5h4.2L13.5 5v14l-5.3-4.5H4z"/><path d="M17 9l5 6M22 9l-5 6"/></symbol>
+  <symbol id="ico-pen" viewBox="0 0 24 24"><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+  <symbol id="ico-pip" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="11.5" y="11" width="7" height="5" rx="1"/></symbol>
+  <symbol id="ico-fullscreen" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="ico-dice" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><circle cx="8.5" cy="8.5" r="1"/><circle cx="15.5" cy="8.5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="8.5" cy="15.5" r="1"/><circle cx="15.5" cy="15.5" r="1"/></symbol>
+  <symbol id="ico-thumb-up" viewBox="0 0 24 24"><path d="M7 11v9H4a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3zm0 0l4-7a2 2 0 0 1 3 1.7V10h5.2a2 2 0 0 1 2 2.3l-1.2 6.2a2 2 0 0 1-2 1.5H7"/></symbol>
+  <symbol id="ico-thumb-down" viewBox="0 0 24 24"><path d="M7 13V4H4a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h3zm0 0l4 7a2 2 0 0 0 3-1.7V14h5.2a2 2 0 0 0 2-2.3l-1.2-6.2a2 2 0 0 0-2-1.5H7"/></symbol>
+  <symbol id="ico-chev-left" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+  <symbol id="ico-chev-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="ico-chev-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="ico-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
+  <symbol id="ico-alert" viewBox="0 0 24 24"><path d="M12 3L2.5 20h19z"/><path d="M12 9.5v4.5M12 17h.01"/></symbol>
+  <symbol id="ico-inbox" viewBox="0 0 24 24"><path d="M4 13l3-7h10l3 7v6H4z"/><path d="M4 13h5l1.5 2h3L15 13h5"/></symbol>
+  <symbol id="ico-film" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"/></symbol>
+  <symbol id="ico-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4"/></symbol>
+  <symbol id="ico-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+</svg>
 
 <!-- Login Modal -->
 <div id="loginOverlay" class="modal-overlay hidden">
@@ -998,7 +1313,7 @@ button.chip:hover{border-color:var(--accent);color:#fff}
 <header>
   <div class="brand" onclick="showTab('home')">
     <img src="icon.png" alt="AniMax">
-    Ani<span>Max</span>
+    <span class="brand-name">Ani<span>Max</span></span>
   </div>
   <nav class="nav">
     <button data-tab="home" class="active" onclick="showTab('home')">Главная</button>
@@ -1012,9 +1327,9 @@ button.chip:hover{border-color:var(--accent);color:#fff}
     <form class="search-box" onsubmit="doSearch(event)">
       <input id="searchInput" type="search" placeholder="Поиск аниме..." autocomplete="off">
       <div id="searchSuggest" class="search-suggest hidden"></div>
-      <button class="search-submit" type="submit" title="Найти">🔍</button>
+      <button class="search-submit" type="submit" title="Найти" aria-label="Найти"><svg class="ico" aria-hidden="true"><use href="#ico-search"/></svg></button>
     </form>
-    <button class="icon-btn" onclick="openSettings()" title="Настройки">⚙</button>
+    <button class="icon-btn" onclick="openSettings()" title="Настройки" aria-label="Настройки"><svg class="ico" aria-hidden="true"><use href="#ico-settings"/></svg></button>
   </div>
 </header>
 
@@ -1050,7 +1365,7 @@ button.chip:hover{border-color:var(--accent);color:#fff}
         <button onclick="setRowStatusFilter('anons',this)">Анонс</button>
       </div>
       <div class="toolbar-group">
-        <button class="genre-btn" data-genre="row" onclick="openGenres('row')">Жанры ▾</button>
+        <button class="genre-btn" data-genre="row" onclick="openGenres('row')">Жанры<svg class="ico ico-sm ico-chev" aria-hidden="true"><use href="#ico-chev-down"/></svg></button>
         <select id="rowSortSelect" onchange="renderRowView()">
           <option value="default">По умолчанию</option>
           <option value="score">По рейтингу</option>
@@ -1068,7 +1383,7 @@ button.chip:hover{border-color:var(--accent);color:#fff}
     <div class="page-head"><h2>Каталог</h2></div>
     <div class="toolbar">
       <div class="toolbar-group">
-        <button class="genre-btn" data-genre="catalog" onclick="openGenres('catalog')">Жанры ▾</button>
+        <button class="genre-btn" data-genre="catalog" onclick="openGenres('catalog')">Жанры<svg class="ico ico-sm ico-chev" aria-hidden="true"><use href="#ico-chev-down"/></svg></button>
         <select id="catStatus" onchange="loadCatalog(true)"><option value="">Любой статус</option><option value="ongoing">Выходит</option><option value="released">Вышло</option><option value="anons">Анонс</option></select>
         <select id="catKind" onchange="loadCatalog(true)"><option value="">Любой тип</option><option value="tv">Сериалы</option><option value="movie">Фильмы</option><option value="ova">OVA</option><option value="ona">ONA</option><option value="special">Спешлы</option></select>
         <select id="catOrder" onchange="loadCatalog(true)"><option value="popularity">По популярности</option><option value="ranked">По рейтингу</option><option value="aired_on">По дате выхода</option><option value="name">По названию</option></select>
@@ -1083,7 +1398,7 @@ button.chip:hover{border-color:var(--accent);color:#fff}
     <div class="page-head">
       <h2>Вместе с друзьями</h2>
       <span id="socialAt" class="fresh-at"></span>
-      <button class="small" onclick="loadSocial(true)">↻ Обновить</button>
+      <button class="small" onclick="loadSocial(true)"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"/></svg>Обновить</button>
     </div>
 
     <div id="socialParticipantsPanel" class="participants-panel"></div>
@@ -1097,15 +1412,15 @@ button.chip:hover{border-color:var(--accent);color:#fff}
       <button onclick="setSocialFilter('i_done_friend_wants',this)">Я посмотрел — друг хочет</button>
       <button onclick="setSocialFilter('only_me',this)">Только у меня</button>
       <button onclick="setSocialFilter('only_friend',this)">Только у друга</button>
-      <button onclick="setSocialFilter('both_completed',this)">Все просмотренные вместе</button>
+      <button onclick="setSocialFilter('both_completed',this)">Посмотрели вместе</button>
     </div>
-    <div class="toolbar" id="socialTools"><input id="socialSearch" type="search" placeholder="Поиск по спискам всех..." style="min-width:200px;flex:1;max-width:340px" oninput="renderSocial()">
+    <div class="toolbar" id="socialTools"><input id="socialSearch" type="search" placeholder="Поиск по спискам всех..." oninput="renderSocial()">
       <select id="socialStatus" onchange="renderSocial()"><option value="">Любой статус</option><option value="-completed">Кроме просмотренного</option>
         <option value="planned">Запланировано</option><option value="watching">Смотрю</option><option value="completed">Просмотрено</option><option value="on_hold">Отложено</option><option value="dropped">Брошено</option></select>
-      <button class="genre-btn" data-genre="social" onclick="openGenres('social')">Жанры ▾</button></div>
+      <button class="genre-btn" data-genre="social" onclick="openGenres('social')">Жанры<svg class="ico ico-sm ico-chev" aria-hidden="true"><use href="#ico-chev-down"/></svg></button></div>
     <div id="queueBar" class="q-bar hidden"></div>
     <form class="toolbar hidden" id="queueTools" onsubmit="queueSubmit(event)">
-      <input id="queueInput" placeholder="Название или ссылки с Shikimori, можно вставить сразу несколько" style="min-width:200px;flex:1;max-width:560px" autocomplete="off">
+      <input id="queueInput" placeholder="Название или ссылки с Shikimori, можно вставить сразу несколько" autocomplete="off">
       <button class="primary" type="submit">Добавить</button></form>
     <div class="legend-bar" id="socialLegend">
       <span class="legend-item"><span class="legend-dot" style="background:var(--green)"></span>Просмотрено</span>
@@ -1113,7 +1428,7 @@ button.chip:hover{border-color:var(--accent);color:#fff}
       <span class="legend-item"><span class="legend-dot" style="background:var(--amber)"></span>Запланировано</span>
       <span class="legend-item"><span class="legend-dot" style="background:var(--gray)"></span>Отложено</span>
       <span class="legend-item"><span class="legend-dot" style="background:var(--red)"></span>Брошено</span>
-      <span class="legend-item"><b>↻</b> у ника - готов пересмотреть то, что уже видел</span>
+      <span class="legend-item"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"/></svg> у ника - готов пересмотреть то, что уже видел</span>
     </div>
     <div id="socialGrid" class="grid social-grid"></div>
   </section>
@@ -1122,13 +1437,13 @@ button.chip:hover{border-color:var(--accent);color:#fff}
   <section id="view-shiki" class="hidden">
     <div class="page-head">
       <h2 id="shikiHeadTitle">Мой список Shikimori</h2>
-      <button class="small" onclick="loadShikiList(true)">↻ Обновить</button>
+      <button class="small" onclick="loadShikiList(true)"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"/></svg>Обновить</button>
     </div>
     <div class="tabs" id="shikiTabs"></div>
     <div class="toolbar">
-      <input id="shikiSearchInput" type="search" placeholder="Поиск по списку..." style="min-width:200px;flex:1;max-width:340px" oninput="renderShikiGrid()">
+      <input id="shikiSearchInput" type="search" placeholder="Поиск по списку..." oninput="renderShikiGrid()">
       <div class="toolbar-group">
-        <button class="genre-btn" data-genre="shiki" onclick="openGenres('shiki')">Жанры ▾</button>
+        <button class="genre-btn" data-genre="shiki" onclick="openGenres('shiki')">Жанры<svg class="ico ico-sm ico-chev" aria-hidden="true"><use href="#ico-chev-down"/></svg></button>
         <select id="shikiSortSelect" onchange="renderShikiGrid()">
           <option value="default">По умолчанию</option>
           <option value="score">По рейтингу</option>
@@ -1171,7 +1486,7 @@ button.chip:hover{border-color:var(--accent);color:#fff}
           <div class="voice-dd" id="voiceDd">
             <button type="button" class="voice-dd-btn" id="voiceDdBtn" onclick="toggleVoiceMenu(event)">
               <span id="voiceDdLabel">Загрузка...</span>
-              <span>▾</span>
+              <svg class="ico ico-sm ico-chev" aria-hidden="true"><use href="#ico-chev-down"/></svg>
             </button>
             <div class="voice-dd-menu hidden" id="voiceDdMenu">
               <div class="voice-dd-search">
@@ -1183,9 +1498,9 @@ button.chip:hover{border-color:var(--accent);color:#fff}
         </div>
         <div class="ctrl-group">
           <span>Качество</span>
-          <select id="selQuality" onchange="onQualityChange()"></select>
+          <select id="selQuality" onchange="onQualityChange()"><option value="">Загрузка...</option></select>
         </div>
-        <button type="button" class="more-btn" onclick="document.getElementById('moreRow').classList.toggle('hidden')">Ещё ▾</button>
+        <button type="button" class="more-btn" onclick="document.getElementById('moreRow').classList.toggle('hidden')">Ещё<svg class="ico ico-sm ico-chev" aria-hidden="true"><use href="#ico-chev-down"/></svg></button>
         <div class="status-pills"><span id="routeBadge" class="route-pill">Ожидание</span></div>
       </div>
       <div id="moreRow" class="controls-row hidden">
@@ -1210,9 +1525,9 @@ button.chip:hover{border-color:var(--accent);color:#fff}
         <iframe id="iframeEl" class="hidden" allowfullscreen allow="autoplay; fullscreen"></iframe>
         <div id="cpSpinner" class="cp-spinner hidden"><div class="cp-ring"></div><div id="cpSpinnerText" class="cp-spinner-text"></div></div>
         <div id="roomBar" class="room-bar hidden"></div>
-        <button id="cpBigPlay" class="cp-big hidden" type="button" aria-label="Смотреть">▶</button>
+        <button id="cpBigPlay" class="cp-big hidden" type="button" aria-label="Смотреть"><svg class="ico" aria-hidden="true"><use href="#ico-play"/></svg></button>
         <div id="cpError" class="cp-error hidden"><div id="cpErrorText"></div><button type="button" class="primary" onclick="retryPlayback()">Повторить</button></div>
-        <button id="cpUnmute" class="cp-unmute hidden" type="button">🔇 Без звука - нажми, чтобы включить</button>
+        <button id="cpUnmute" class="cp-unmute hidden" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-vol-mute"/></svg>Без звука - нажми, чтобы включить</button>
         <button id="skipBtn" class="skip-btn hidden" onclick="triggerActiveSkip()">Пропустить опенинг</button>
         <div id="cpOverlay" class="cp-overlay">
           <div id="cpTapZone" class="cp-tap-zone">
@@ -1222,7 +1537,7 @@ button.chip:hover{border-color:var(--accent);color:#fff}
           <canvas id="cpDraw" class="cp-draw hidden"></canvas>
           <div class="cp-float-actions">
             <button id="cpSkipBtn" class="cp-float-btn hidden" type="button" onclick="triggerActiveSkip()">Пропустить опенинг</button>
-            <button id="cpNextBtn" class="cp-float-btn primary hidden" type="button" onclick="stepEpisode(1)">Следующая серия ▶</button>
+            <button id="cpNextBtn" class="cp-float-btn primary hidden" type="button" onclick="stepEpisode(1)">Следующая серия<svg class="ico ico-sm ico-fill" aria-hidden="true"><use href="#ico-play"/></svg></button>
           </div>
           <div id="cpControls" class="cp-controls">
             <div id="cpTimeline" class="cp-timeline">
@@ -1239,15 +1554,15 @@ button.chip:hover{border-color:var(--accent);color:#fff}
             </div>
             <div class="cp-row">
               <div class="cp-left">
-                <button id="cpPlayBtn" class="cp-btn" type="button" title="Пауза / Пуск">▶</button>
+                <button id="cpPlayBtn" class="cp-btn" type="button" title="Пауза / Пуск" aria-label="Пауза / Пуск"><svg class="ico" aria-hidden="true"><use href="#ico-play"/></svg></button>
                 <div class="cp-vol">
-                  <button id="cpMuteBtn" class="cp-btn" type="button" title="Звук (M)">🔊</button>
+                  <button id="cpMuteBtn" class="cp-btn" type="button" title="Звук (M)" aria-label="Звук"><svg class="ico" aria-hidden="true"><use href="#ico-vol-high"/></svg></button>
                   <input id="cpVolRange" class="cp-vol-range" type="range" min="0" max="1" step="0.02" value="1">
                 </div>
                 <span id="cpTime" class="cp-time">0:00 / 0:00</span>
               </div>
               <div class="cp-right">
-                <button id="cpRoomBtn" class="cp-btn cp-text-btn" type="button" title="Смотреть вместе" onclick="roomButton()">👥</button>
+                <button id="cpRoomBtn" class="cp-btn cp-text-btn" type="button" title="Смотреть вместе" aria-label="Смотреть вместе" onclick="roomButton()"><svg class="ico" aria-hidden="true"><use href="#ico-users"/></svg></button>
                 <div class="cp-speed-wrap">
                   <button id="cpEpBtn" class="cp-btn cp-text-btn" type="button" title="Серия">Серия</button>
                   <div id="cpEpMenu" class="cp-speed-menu cp-menu cp-ep-menu hidden"></div>
@@ -1272,9 +1587,9 @@ button.chip:hover{border-color:var(--accent);color:#fff}
                     <button type="button" data-rate="2">2x</button>
                   </div>
                 </div>
-                <button id="cpDrawBtn" class="cp-btn" type="button" title="Маркер (D)">✏</button>
-                <button id="cpPipBtn" class="cp-btn" type="button" title="Картинка в картинке">⧉</button>
-                <button id="cpFsBtn" class="cp-btn" type="button" title="Полный экран (F)">⛶</button>
+                <button id="cpDrawBtn" class="cp-btn" type="button" title="Маркер (D)" aria-label="Маркер"><svg class="ico" aria-hidden="true"><use href="#ico-pen"/></svg></button>
+                <button id="cpPipBtn" class="cp-btn" type="button" title="Картинка в картинке" aria-label="Картинка в картинке"><svg class="ico" aria-hidden="true"><use href="#ico-pip"/></svg></button>
+                <button id="cpFsBtn" class="cp-btn" type="button" title="Полный экран (F)" aria-label="Полный экран"><svg class="ico" aria-hidden="true"><use href="#ico-fullscreen"/></svg></button>
               </div>
             </div>
           </div>
@@ -1283,11 +1598,11 @@ button.chip:hover{border-color:var(--accent);color:#fff}
 
       <div class="player-footer">
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <button class="small" onclick="stepEpisode(-1)">⏮ Пред.</button>
+          <button class="small" onclick="stepEpisode(-1)"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-prev"/></svg>Пред.</button>
           <span id="curEpLabel" style="font-weight:700;padding:0 4px">Серия —</span>
-          <button class="small" onclick="stepEpisode(1)">След. ⏭</button>
+          <button class="small" onclick="stepEpisode(1)">След.<svg class="ico ico-sm" aria-hidden="true"><use href="#ico-next"/></svg></button>
           <button class="small" onclick="skipPlus85()">+85 с</button>
-          <button class="small" onclick="toggleCurrentWatched()">✓ Просмотрено</button>
+          <button class="small" onclick="toggleCurrentWatched()"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-check"/></svg>Просмотрено</button>
           <button class="small" onclick="openExternalPlayer()">VLC / mpv</button>
         </div>
         <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center">
@@ -1310,12 +1625,12 @@ button.chip:hover{border-color:var(--accent);color:#fff}
 
 <!-- Mobile Bottom Navigation -->
 <nav class="bottom-nav">
-  <button data-tab="home" class="active" onclick="showTab('home')"><span class="bn-ico">🏠</span>Главная</button>
-  <button data-tab="catalog" onclick="showTab('catalog')"><span class="bn-ico">🗂</span>Каталог</button>
-  <button data-tab="social" onclick="showTab('social')"><span class="bn-ico">👥</span>Вместе<span class="q-cnt hidden"></span></button>
-  <button data-tab="shiki" onclick="showTab('shiki')"><span class="bn-ico">📋</span>Список</button>
-  <button data-tab="scores" onclick="showTab('scores')"><span class="bn-ico">★</span>Оценки</button>
-  <button data-tab="playlists" onclick="showTab('playlists')"><span class="bn-ico">▶</span>Плейлисты</button>
+  <button data-tab="home" class="active" onclick="showTab('home')"><span class="bn-ico"><svg class="ico" aria-hidden="true"><use href="#ico-home"/></svg></span>Главная</button>
+  <button data-tab="catalog" onclick="showTab('catalog')"><span class="bn-ico"><svg class="ico" aria-hidden="true"><use href="#ico-catalog"/></svg></span>Каталог</button>
+  <button data-tab="social" onclick="showTab('social')"><span class="bn-ico"><svg class="ico" aria-hidden="true"><use href="#ico-users"/></svg></span>Вместе<span class="q-cnt hidden"></span></button>
+  <button data-tab="shiki" onclick="showTab('shiki')"><span class="bn-ico"><svg class="ico" aria-hidden="true"><use href="#ico-list"/></svg></span>Список</button>
+  <button data-tab="scores" onclick="showTab('scores')"><span class="bn-ico"><svg class="ico" aria-hidden="true"><use href="#ico-star"/></svg></span>Оценки</button>
+  <button data-tab="playlists" onclick="showTab('playlists')"><span class="bn-ico"><svg class="ico" aria-hidden="true"><use href="#ico-playlist"/></svg></span>Плейлисты</button>
 </nav>
 
 <div id="toast" class="toast hidden"></div>
@@ -1400,6 +1715,7 @@ const state = {
 // JS-значение для атрибута onclick="...": JSON с экранированными кавычками
 function jsa(v){ return esc(JSON.stringify(v)); }
 function esc(s){ return String(s||'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function icon(name, cls=''){ return `<svg class="ico${cls ? ' ' + cls : ''}" aria-hidden="true"><use href="#ico-${name}"/></svg>`; }
 function normVoice(s){
   return String(s||'')
     .toLowerCase()
@@ -1885,8 +2201,10 @@ window.addEventListener('popstate', handleHashChange);
 window.addEventListener('hashchange', handleHashChange);
 
 // --- Empty State Helper ---
-function emptyStateHtml(icon, title, sub=''){
-  return `<div class="empty-state"><div class="empty-icon">${icon}</div><div class="empty-title">${esc(title)}</div>${sub?`<div class="empty-sub">${esc(sub)}</div>`:''}</div>`;
+function emptyStateHtml(ico, title, sub=''){
+  const map = new Map([['📭','inbox'],['⚠','alert'],['🎬','film'],['🔍','search'],['👥','users'],['✨','sparkles'],['🍿','film'],['📋','list'],['★','star'],['▶','playlist'],['📂','folder']]);
+  const html = map.has(ico) ? icon(map.get(ico)) : esc(ico);
+  return `<div class="empty-state"><div class="empty-icon">${html}</div><div class="empty-title">${esc(title)}</div>${sub?`<div class="empty-sub">${esc(sub)}</div>`:''}</div>`;
 }
 
 // --- Cards ---
@@ -2012,11 +2330,11 @@ function renderHome(){
         <div class="hero-bg" style="background-image:url('${esc(heroItem.poster||'')}')"></div>
         <div class="hero-grad"></div>
         <div class="hero-content">
-          <div class="hero-eyebrow">${isCont ? '▶ Продолжить просмотр' : '✦ Рекомендуем посмотреть'}</div>
+          <div class="hero-eyebrow">${isCont ? icon('play', 'ico-sm ico-fill') + 'Продолжить просмотр' : icon('sparkles', 'ico-sm') + 'Рекомендуем посмотреть'}</div>
           <h1 class="hero-title">${esc(title)}</h1>
           <div class="hero-meta">${meta.join(' <span>•</span> ')}</div>
           <div class="hero-actions">
-            <button class="primary" onclick="openAnime(${jsa(heroItem.id)}, ${isCont ? jsa(heroItem.ep) : 'null'})">▶ ${isCont ? 'Продолжить' : 'Смотреть'}</button>
+            <button class="primary" onclick="openAnime(${jsa(heroItem.id)}, ${isCont ? jsa(heroItem.ep) : 'null'})">${icon('play', 'ico-sm ico-fill')}${isCont ? 'Продолжить' : 'Смотреть'}</button>
           </div>
         </div>
         ${heroItem.poster ? `<img class="hero-poster-float" src="${esc(heroItem.poster)}" alt="">` : ''}
@@ -2085,8 +2403,8 @@ function renderHome(){
         <div class="row-head-right">
           <button class="row-all-btn" onclick="openRowView('${r.id}')">Все ${r.items.length}</button>
           <div class="row-arrows">
-            <button onclick="scrollRow('${trackId}',-1)" aria-label="Назад">‹</button>
-            <button onclick="scrollRow('${trackId}',1)" aria-label="Вперёд">›</button>
+            <button onclick="scrollRow('${trackId}',-1)" aria-label="Назад">${icon('chev-left')}</button>
+            <button onclick="scrollRow('${trackId}',1)" aria-label="Вперёд">${icon('chev-right')}</button>
           </div>
         </div>
       </div>
@@ -2212,7 +2530,7 @@ function byGenre(key, items){
   state.genreBase[key] = items;
   const sel = [...state.genreSel[key]];
   document.querySelectorAll(`.genre-btn[data-genre="${key}"]`).forEach(b => {
-    b.textContent = sel.length ? (sel.length < 3 ? sel.join(', ') : `Жанры: ${sel.length}`) + ' ▾' : 'Жанры ▾';
+    b.innerHTML = esc(sel.length ? (sel.length < 3 ? sel.join(', ') : `Жанры: ${sel.length}`) : 'Жанры') + icon('chev-down', 'ico-sm ico-chev');
     b.classList.toggle('on', sel.length > 0);
   });
   return sel.length ? items.filter(it => sel.every(g => (it.genres || []).includes(g))) : items;
@@ -2472,43 +2790,12 @@ function renderSocialParticipantsPanel(){
 
   panel.innerHTML = '';
 
-  // Top row: own nick + toggle use_shiki_friends
+  // Top row: participant chips + "+ Добавить" on the left
   const topRow = document.createElement('div');
-  topRow.className = 'part-row';
+  topRow.className = 'part-top';
 
-  const meBox = document.createElement('div');
-  meBox.className = 'part-me';
-  if(state.editingMyNick){
-    meBox.innerHTML = `
-      <span class="part-label">Мой ник:</span>
-      <div class="part-inline-form">
-        <input id="socialMyNickInput" value="${esc(s.shikimori_nick)}" placeholder="Ник Shikimori" onkeydown="if(event.key==='Enter'){event.preventDefault();saveMyNickInline();}">
-        <button class="primary small" onclick="saveMyNickInline()">Сохранить</button>
-        <button class="small" onclick="state.editingMyNick=false;renderSocialParticipantsPanel()">Отмена</button>
-      </div>`;
-  } else {
-    meBox.innerHTML = `
-      <span class="part-label">Мой ник:</span>
-      <span class="part-nick-val">${esc(s.shikimori_nick)}</span>
-      <button class="small" onclick="state.editingMyNick=true;renderSocialParticipantsPanel()">Изменить</button>`;
-  }
-
-  const toggleLbl = document.createElement('label');
-  toggleLbl.className = 'toggle';
-  toggleLbl.innerHTML = `<input type="checkbox" ${s.use_shiki_friends ? 'checked' : ''} onchange="toggleUseShikiFriends(this.checked)"> Подтягивать друзей с Shikimori`;
-
-  const anonsLbl = document.createElement('label');
-  anonsLbl.className = 'toggle';
-  anonsLbl.innerHTML = `<input type="checkbox" ${localStorage.getItem('anime_social_hide_anons') !== '0' ? 'checked' : ''} onchange="toggleSocialAnons(this.checked)"> Без анонсов`;
-
-  topRow.appendChild(meBox);
-  topRow.appendChild(toggleLbl);
-  topRow.appendChild(anonsLbl);
-  panel.appendChild(topRow);
-
-  // Bottom row: participant chips + "+ Добавить"
   const bar = document.createElement('div');
-  bar.className = 'users-bar';
+  bar.className = 'users-bar part-users-wrap';
 
   users.forEach(u => {
     const active = state.socialSelected.has(u.nick);
@@ -2517,8 +2804,8 @@ function renderSocialParticipantsPanel(){
     pill.onclick = () => toggleSocialUser(u.nick);
     const rmBtn = u.me ? '' : `<button type="button" class="pill-rm" title="Убрать" onclick="event.stopPropagation();removeFriend(${jsa(u.nick)}, ${jsa(u.from || 'shikimori')})">✕</button>`;
     const rw = getSocialRewatchers().has(u.nick);
-    const rwBtn = `<button type="button" class="pill-rw${rw ? ' on' : ''}" title="${rw ? 'Готов пересмотреть просмотренное (выключить)' : 'Готов пересмотреть просмотренное'}" onclick="event.stopPropagation();toggleSocialRewatcher(${jsa(u.nick)})">↻</button>`;
-    pill.innerHTML = `<img src="${esc(u.avatar||'')}" alt=""><span>${esc(u.nick)}</span>${u.me ? '<span class="me-tag">я</span>' : ''}${rwBtn}${rmBtn}`;
+    const rwBtn = `<button type="button" class="pill-rw${rw ? ' on' : ''}" title="${rw ? 'Готов пересмотреть просмотренное (выключить)' : 'Готов пересмотреть просмотренное'}" onclick="event.stopPropagation();toggleSocialRewatcher(${jsa(u.nick)})">${icon('refresh', 'ico-sm')}</button>`;
+    pill.innerHTML = `<img src="${esc(u.avatar||'')}" alt=""><span>${esc(u.nick)}</span>${u.me ? '<span class="me-tag">я</span>' : ''}<span class="pill-actions">${rwBtn}${rmBtn}</span>`;
     bar.appendChild(pill);
   });
 
@@ -2539,7 +2826,46 @@ function renderSocialParticipantsPanel(){
     bar.appendChild(addBtn);
   }
 
-  panel.appendChild(bar);
+  topRow.appendChild(bar);
+  panel.appendChild(topRow);
+
+  // Controls row: own nick + two switches grouped cleanly
+  const ctrlRow = document.createElement('div');
+  ctrlRow.className = 'part-controls';
+
+  const meBox = document.createElement('div');
+  meBox.className = 'part-me';
+  if(state.editingMyNick){
+    meBox.innerHTML = `
+      <span class="part-label">Мой ник:</span>
+      <div class="part-inline-form">
+        <input id="socialMyNickInput" value="${esc(s.shikimori_nick)}" placeholder="Ник Shikimori" onkeydown="if(event.key==='Enter'){event.preventDefault();saveMyNickInline();}">
+        <button class="primary small" onclick="saveMyNickInline()">Сохранить</button>
+        <button class="small" onclick="state.editingMyNick=false;renderSocialParticipantsPanel()">Отмена</button>
+      </div>`;
+  } else {
+    meBox.innerHTML = `
+      <span class="part-label">Мой ник:</span>
+      <span class="part-nick-val">${esc(s.shikimori_nick)}</span>
+      <button class="small" onclick="state.editingMyNick=true;renderSocialParticipantsPanel()">Изменить</button>`;
+  }
+
+  const toggles = document.createElement('div');
+  toggles.className = 'part-toggles';
+
+  const toggleLbl = document.createElement('label');
+  toggleLbl.className = 'toggle';
+  toggleLbl.innerHTML = `<input type="checkbox" ${s.use_shiki_friends ? 'checked' : ''} onchange="toggleUseShikiFriends(this.checked)"> Подтягивать друзей с Shikimori`;
+
+  const anonsLbl = document.createElement('label');
+  anonsLbl.className = 'toggle';
+  anonsLbl.innerHTML = `<input type="checkbox" ${localStorage.getItem('anime_social_hide_anons') !== '0' ? 'checked' : ''} onchange="toggleSocialAnons(this.checked)"> Без анонсов`;
+
+  toggles.appendChild(toggleLbl);
+  toggles.appendChild(anonsLbl);
+  ctrlRow.appendChild(meBox);
+  ctrlRow.appendChild(toggles);
+  panel.appendChild(ctrlRow);
 }
 
 function renderSocial(){
@@ -2689,9 +3015,11 @@ function qBtn(text, title, on, act){
 }
 function qRow(...btns){ const box = document.createElement('span'); box.className = 'q-btns'; box.append(...btns); return box; }
 function queueVoteBtns(l, it){
-  return [[1, '👍', 'За'], [-1, '👎', 'Против']].map(([v, icon, name]) => {
+  return [[1, 'thumb-up', 'За'], [-1, 'thumb-down', 'Против']].map(([v, ico, name]) => {
     const n = Object.values(it.votes).filter(x => x === v).length, mine = it.votes[state.queue.me] === v;
-    return qBtn(icon + (n ? ' ' + n : ''), name, mine, () => queueEdit({ action: 'vote', list: l.id, id: String(it.id), vote: mine ? 0 : v }));
+    const b = qBtn('', name, mine, () => queueEdit({ action: 'vote', list: l.id, id: String(it.id), vote: mine ? 0 : v }));
+    b.innerHTML = icon(ico, 'ico-sm') + (n ? `<span>${n}</span>` : '');
+    return b;
   });
 }
 function queueSet(l, it, state, step = 0){ return queueEdit({ action: 'state', list: l.id, id: String(it.id), state, step }); }
@@ -2780,7 +3108,7 @@ function renderQueue(){
     const items = [...left].filter(fits);
     if(!items.length) return;
     if(pick) state.queuePick = items;
-    head(`${title}: ${items.length}`, pick && items.length > 1 ? ' <button type="button" class="small" onclick="queueRandom()" title="Открыть случайное из этих">🎲 Выбрать за нас</button>' : '');
+    head(`${title}: ${items.length}`, pick && items.length > 1 ? ` <button type="button" class="small" onclick="queueRandom()" title="Открыть случайное из этих">${icon('dice', 'ico-sm')}Выбрать за нас</button>` : '');
     items.forEach(it => {
       left.delete(it);
       const tot = queueTotal(it), watching = it.state === 'watching', vote = next(it) && !done(it);
@@ -2794,10 +3122,23 @@ function renderQueue(){
         }) });
       if(mine){
         const info = card.querySelector('.info');
-        if(vote) info.append(qRow(...queueVoteBtns(l, it)), qRow(qBtn('▶ Начали смотреть', 'Перенести в "Смотрим сейчас"', false, () => queueSet(l, it, 'watching'))));
-        else if(watching) info.append(qRow(qBtn('−', 'На серию назад', false, () => queueSet(l, it, 'watching', -1)), qBtn('+ серия', 'Досмотрели ещё одну', false, () => queueSet(l, it, 'watching', 1))),
-          qRow(qBtn('Досмотрели', 'В "Посмотрели"', false, () => queueSet(l, it, 'done')), qBtn('Бросили', 'Больше не смотрим', false, () => queueSet(l, it, 'dropped'))));
-        else if(!next(it)) info.append(qRow(qBtn('↩ Вернуть', it.ep ? 'Снова в "Смотрим сейчас"' : 'Снова в очередь', false, () => queueSet(l, it, it.ep ? 'watching' : 'next'))));
+        if(vote){
+          const r2 = qRow(qBtn('Начали смотреть', 'Перенести в "Смотрим сейчас"', false, () => queueSet(l, it, 'watching')));
+          r2.classList.add('q-btns-sub');
+          info.append(qRow(...queueVoteBtns(l, it)), r2);
+        } else if(watching){
+          const r2 = qRow(qBtn('Досмотрели', 'В "Посмотрели"', false, () => queueSet(l, it, 'done')), qBtn('Бросили', 'Больше не смотрим', false, () => queueSet(l, it, 'dropped')));
+          r2.classList.add('q-btns-sub');
+          const bMinus = qBtn('−', 'На серию назад', false, () => queueSet(l, it, 'watching', -1));
+          bMinus.classList.add('q-btn-minus');
+          const bPlus = qBtn('+ серия', 'Досмотрели ещё одну', false, () => queueSet(l, it, 'watching', 1));
+          bPlus.classList.add('primary', 'q-btn-plus');
+          info.append(qRow(bMinus, bPlus), r2);
+        } else if(!next(it)){
+          const r = qRow(qBtn('↩ Вернуть', it.ep ? 'Снова в "Смотрим сейчас"' : 'Снова в очередь', false, () => queueSet(l, it, it.ep ? 'watching' : 'next')));
+          r.classList.add('q-btns-sub');
+          info.append(r);
+        }
       }
       grid.appendChild(card);
     });
@@ -3031,6 +3372,7 @@ async function openAnime(id, explicitEp=null, fromHash=false){
   document.getElementById('epGrid').innerHTML = '';
   document.getElementById('sourceStatusStrip').innerHTML = '';
   document.getElementById('franchiseWrap').innerHTML = '';
+  document.getElementById('selQuality').innerHTML = '<option value="">Загрузка...</option>';
   setRouteBadge('Загрузка...', 'warn');
 
   try{
@@ -3152,7 +3494,7 @@ function updateWatchBtn(){
   if(!btn || !state.anime) return;
   const h = state.data.history[String(state.anime.id)];
   const at = h && String(h.ep) === String(state.curEp) && h.time > 5 && !isEpisodeWatched(state.anime.id, h.ep) ? h.time : 0;
-  btn.textContent = at ? `▶ Продолжить: серия ${state.curEp}, ${fmtTime(at)}` : `▶ Смотреть: серия ${state.curEp}`;
+  btn.innerHTML = icon('play', 'ico-sm ico-fill') + esc(at ? `Продолжить: серия ${state.curEp}, ${fmtTime(at)}` : `Смотреть: серия ${state.curEp}`);
 }
 function watchCurrent(){
   document.getElementById('videoWrap').scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -4314,9 +4656,9 @@ function updateNextBtnUI(){
   if(!show){ btn.classList.add('hidden'); return; }
   const autoNext = document.getElementById('chkAutoNext')?.checked;
   if(autoNext && !videoEl.paused && rem <= 5 && rem > 0){
-    btn.textContent = `Следующая серия ▶ (${Math.ceil(rem)})`;
+    btn.innerHTML = esc(`Следующая серия (${Math.ceil(rem)})`) + icon('play', 'ico-sm ico-fill');
   } else {
-    btn.textContent = 'Следующая серия ▶';
+    btn.innerHTML = 'Следующая серия' + icon('play', 'ico-sm ico-fill');
   }
   btn.classList.remove('hidden');
 }
@@ -4361,7 +4703,7 @@ function syncCustomControls(){
   const cur = videoEl.currentTime || state.pendingSeek || 0;
   if(videoEl.duration) state.lastDur = videoEl.duration;
   const pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : 0;
-  document.getElementById('cpPlayBtn').textContent = videoEl.paused ? '▶' : '⏸';
+  document.getElementById('cpPlayBtn').innerHTML = icon(videoEl.paused ? 'play' : 'pause');
   document.getElementById('cpTime').textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
   if(!cp.dragging){
     document.getElementById('cpProg').style.width = pct + '%';
@@ -4380,7 +4722,7 @@ function syncCustomControls(){
 
   const vol = videoEl.muted ? 0 : videoEl.volume;
   document.getElementById('cpVolRange').value = vol;
-  document.getElementById('cpMuteBtn').textContent = (videoEl.muted || vol === 0) ? '🔇' : (vol < 0.5 ? '🔉' : '🔊');
+  document.getElementById('cpMuteBtn').innerHTML = icon((videoEl.muted || vol === 0) ? 'vol-mute' : (vol < 0.5 ? 'vol-low' : 'vol-high'));
   updateSubBtnUI();
   updateNextBtnUI();
   updateBigPlay();
@@ -5706,10 +6048,10 @@ document.addEventListener('visibilitychange', () => {
 // Кто что нажал: на 4 с в плашке комнаты. text 'auto' - сделал плеер (автопропуск, автопереход, дождались участника),
 // text у паузы - плеер ждёт участника, об этом уже написано в плашке
 function roomNote(type, who, m, was){
-  let text = '';
+  let text = '', ico = '';
   const auto = m.text === 'auto';
-  if(type === 'pause' && !m.text && !nearEnd()) text = `⏸ ${who}: пауза`;
-  else if(type === 'play' && !auto) text = `▶ ${who}: пуск`;
+  if(type === 'pause' && !m.text && !nearEnd()){ ico = 'pause'; text = `${who}: пауза`; }
+  else if(type === 'play' && !auto){ ico = 'play'; text = `${who}: пуск`; }
   else if(type === 'rate') text = `${who}: скорость ${m.rate}x`;
   else if(type === 'seek') text = auto ? `Автопропуск до ${fmtTime(m.position)}` : `${who}: перемотка на ${fmtTime(m.position)}`;
   else if(type === 'episode'){
@@ -5719,8 +6061,9 @@ function roomNote(type, who, m, was){
   }
   if(!text) return;
   state.room.note = text;
+  state.room.noteIcon = ico;
   clearTimeout(state.roomNoteTimer);
-  state.roomNoteTimer = setTimeout(() => { if(state.room){ state.room.note = ''; renderRoomBar(); } }, 4000);
+  state.roomNoteTimer = setTimeout(() => { if(state.room){ state.room.note = ''; state.room.noteIcon = ''; renderRoomBar(); } }, 4000);
   renderRoomBar();
 }
 function roomBarToggle(){
@@ -5737,14 +6080,14 @@ function renderRoomBar(note='', force=false){
   const waiting = members.filter(x => x.buffering).map(x => x.id === me ? 'тебя' : x.name);
   if(!note && state.room.waitNote && !state.room.state?.playing) note = state.room.waitNote;
   const compact = localStorage.getItem('anime_room_bar') === '0';
-  const act = state.room.note ? `<span class="room-act">${esc(state.room.note)}</span>` : '';
+  const act = state.room.note ? `<span class="room-act">${state.room.noteIcon ? icon(state.room.noteIcon, 'ico-sm ico-fill') : ''}${esc(state.room.note)}</span>` : '';
   const wait = note ? `<span class="room-wait">${esc(note)}</span>`
     : (waiting.length && state.room.state?.playing ? `<span class="room-wait">Ждём ${esc(waiting.join(', '))}…</span>` : '');
   const skip = lagIds.size && roomIsLeader() ? '<button type="button" onclick="roomStopWaiting()">Не ждать</button>' : '';
   const html = compact
-    ? `<button type="button" onclick="roomBarToggle()" title="Показать, кто в комнате">👥 ${members.length}</button>${act}${wait}${skip}`
-    : `<span>👥</span>${members.map(x => `<span class="room-chip${x.buffering ? ' wait' : ''}${x.id === me ? ' me' : ''}">
-      ${x.offline ? '↻' : x.buffering || lagIds.has(x.id) ? '⏳' : '✓'} ${esc(x.name)}</span>`).join('')}
+    ? `<button type="button" onclick="roomBarToggle()" title="Показать, кто в комнате">${icon('users', 'ico-sm')}${members.length}</button>${act}${wait}${skip}`
+    : `<span>${icon('users', 'ico-sm')}</span>${members.map(x => `<span class="room-chip${x.buffering ? ' wait' : ''}${x.id === me ? ' me' : ''}">
+      ${x.offline ? icon('refresh', 'ico-sm') : x.buffering || lagIds.has(x.id) ? icon('clock', 'ico-sm') : icon('check', 'ico-sm')}${esc(x.name)}</span>`).join('')}
     ${act}${wait}${skip}
     <button type="button" onclick="roomButton()">Ссылка</button><button type="button" onclick="leaveRoom()">Выйти</button>
     <button type="button" onclick="roomBarToggle()" title="Скрыть плашку">Скрыть</button>`;
@@ -5855,6 +6198,29 @@ videoEl.addEventListener('canplay', () => { if(state.room && state.room.bufferin
     return origPlayEpisode.apply(this, arguments);
   };
 }
+
+(function initSocialTabsScroll(){
+  const el = document.getElementById('socialTabs');
+  if(!el) return;
+  const upd = () => {
+    const max = el.scrollWidth - el.clientWidth;
+    el.classList.toggle('fade-l', max > 2 && el.scrollLeft > 2);
+    el.classList.toggle('fade-r', max > 2 && el.scrollLeft < max - 2);
+  };
+  el.addEventListener('wheel', e => {
+    const max = el.scrollWidth - el.clientWidth;
+    if(max <= 2 || e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    const dy = e.deltaMode === 1 ? e.deltaY * 24 : e.deltaMode === 2 ? e.deltaY * el.clientWidth : e.deltaY;
+    const prev = el.scrollLeft;
+    el.scrollLeft += dy;
+    if(el.scrollLeft !== prev) e.preventDefault();
+  }, { passive: false });
+  el.addEventListener('scroll', upd, { passive: true });
+  window.addEventListener('resize', upd);
+  if(window.ResizeObserver) new ResizeObserver(upd).observe(el);
+  if(window.MutationObserver) new MutationObserver(upd).observe(el, { childList: true, subtree: true, characterData: true });
+  upd();
+})();
 
 boot();
 </script>

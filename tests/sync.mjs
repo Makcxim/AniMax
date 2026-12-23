@@ -1144,10 +1144,10 @@ def(111, 'плашка комнаты: кто нажал паузу, пуск, �
   const click = async (X, text) => { await X.ev(`window.scrollBy({ top: document.getElementById('videoWrap').getBoundingClientRect().top - 120, behavior: 'instant' }); 1`); await sleep(300);  // ниже шапки страницы
     const r = await J(X, `(()=>{showControlsTemporarily();const b=[...document.querySelectorAll('#roomBar button')].find(b=>b.textContent.includes('${text}')).getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()`);
     for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await X.cmd('Input.dispatchMouseEvent', { type, ...r, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1 }); await sleep(300); };
-  await click(B, 'Скрыть'); c.push([`скрыта: "${await bar(B)}"`, /^👥 2$/.test(await bar(B)) && !(await B.ev('videoEl.paused'))]);
+  await click(B, 'Скрыть'); c.push([`скрыта: "${await bar(B)}"`, /^\s*2$/.test(await bar(B)) && !(await B.ev('videoEl.paused'))]);
   await act(A, B, host, `videoEl.pause()`, 'пауза'); await act(A, B, host, `videoEl.play()`, 'пуск');
   await B.cmd('Page.reload'); await sleep(1500); await waitFor(B, `!!(state.room && videoEl.readyState>=3 && !videoEl.paused)`, 60000); await rec(B); c.push(['после F5 скрыта', (await B.ev(`document.getElementById('roomBar').classList.contains('compact')`)) === true]);
-  await B.ev('showControlsTemporarily(); 1'); await click(B, '👥'); c.push([`показана: "${await bar(B)}"`, /Выйти/.test(await bar(B))]);
+  await B.ev('showControlsTemporarily(); 1'); await click(B, '2'); c.push([`показана: "${await bar(B)}"`, /Выйти/.test(await bar(B))]);
   // Автоматика не приписывается человеку
   const t1 = Date.now(); await setSkips(A, [{ type: 'op', start: 700, end: 760 }], true); await A.ev('state.userActAt=Date.now(); videoEl.currentTime = 698; 1'); const skip = await seen(B, t1, /^Автопропуск/, 20000); c.push([`автопропуск: "${skip}"`, !!skip]);
   const t0 = Date.now(); await A.ev('state.userActAt=Date.now(); videoEl.currentTime = videoEl.duration - 6; 1'); const next = await seen(B, t0, /^Серия 6/, 30000); c.push([`автопереход: "${next}"`, !!next]);
