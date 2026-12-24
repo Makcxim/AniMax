@@ -826,6 +826,14 @@ kbd{background:var(--bg4);border:1px solid var(--border-hi);border-bottom-width:
 .q-chips button{border-radius:999px;padding:7px 14px;font-size:13.5px}
 .q-chips button.active{background:rgba(124,92,255,.3);border-color:var(--accent);color:#fff}
 .q-chips button.other{opacity:.6}
+#socialGrid.q-all{display:block}
+.q-over{margin-bottom:26px}
+.q-over .row-track:empty{display:none}
+.q-sum{color:var(--muted);font-size:13px}
+.q-menu{position:fixed;z-index:350;display:flex;flex-direction:column;gap:2px;min-width:170px;max-width:min(280px,calc(100vw - 16px));max-height:60vh;overflow:auto;
+  padding:5px;border-radius:12px;background:var(--bg2);border:1px solid var(--border-hi);box-shadow:0 14px 34px rgba(0,0,0,.6)}
+.q-menu button{justify-content:space-between;gap:10px;min-height:38px;padding:6px 11px;border:none;background:transparent;text-align:left;font-size:13.5px}
+.q-menu button:hover{background:var(--bg4)}
 .q-info,.q-form,.q-who{display:flex;flex-wrap:wrap;align-items:center;gap:10px;color:var(--muted);font-size:13px}
 .q-form input:not([type=checkbox]){min-width:220px;flex:1;max-width:340px}
 @media(max-width:768px){
@@ -1195,6 +1203,7 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
   <symbol id="ico-inbox" viewBox="0 0 24 24"><path d="M4 13l3-7h10l3 7v6H4z"/><path d="M4 13h5l1.5 2h3L15 13h5"/></symbol>
   <symbol id="ico-film" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"/></symbol>
   <symbol id="ico-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4"/></symbol>
+  <symbol id="ico-move" viewBox="0 0 24 24"><path d="M4 8h13M13 4l4 4-4 4"/><path d="M20 16H7M11 12l-4 4 4 4"/></symbol>
   <symbol id="ico-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
 </svg>
 
@@ -1421,6 +1430,7 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
     <div id="queueBar" class="q-bar hidden"></div>
     <form class="toolbar hidden" id="queueTools" onsubmit="queueSubmit(event)">
       <input id="queueInput" placeholder="Название или ссылки с Shikimori, можно вставить сразу несколько" autocomplete="off">
+      <select id="queueTo" title="В какую очередь"></select>
       <button class="primary" type="submit">Добавить</button></form>
     <div class="legend-bar" id="socialLegend">
       <span class="legend-item"><span class="legend-dot" style="background:var(--green)"></span>Просмотрено</span>
@@ -2260,11 +2270,10 @@ function makeCard(item, opts={}){
     div.querySelector('.poster').appendChild(rm);
   }
   if(state.queue && opts.queue !== false){
-    // Очередь выбирается при показе карточки: куда обещает подсказка, туда и ляжет
-    const q = document.createElement('button'), target = queueTarget(), inQueue = !!target?.items.some(it => String(it.id) === String(item.id));
+    const q = document.createElement('button'), hits = queueHits(item.id), inQueue = hits.length > 0;
     q.type = 'button'; q.className = 'card-q' + (inQueue ? ' on' : ''); q.textContent = inQueue ? '✓' : '+';
-    q.title = target ? `${inQueue ? 'Уже' : 'Добавить'} в "${target.name}"` : 'Сначала создай очередь во вкладке "Вместе"';
-    q.onclick = async e => { e.preventDefault(); e.stopPropagation(); if(await queueEdit({ action: 'add', list: target?.id, id: String(item.id) })){ q.textContent = '✓'; q.classList.add('on'); } };
+    q.title = inQueue ? 'Уже в очереди: ' + hits.map(h => h.list.name).join(', ') : 'Добавить в очередь';
+    q.onclick = e => { e.preventDefault(); e.stopPropagation(); queueAddMenu(q, item.id, () => { q.textContent = '✓'; q.classList.add('on'); }); };
     div.querySelector('.poster').appendChild(q);
   }
   return div;
@@ -2966,10 +2975,49 @@ function renderSocial(){
 // --- Очереди: у каждой название и состав. Что смотрим и на какой серии, что дальше и кто за ---
 function queueLists(){ return state.queue?.lists || []; }
 function queueMine(){ return queueLists().filter(l => l.people.includes(state.queue.me)); }
-function queueCur(){ const id = localStorage.getItem('anime_queue'); return queueLists().find(l => l.id === id) || queueMine()[0] || queueLists()[0]; }
-// Куда кладёт "+": открытая очередь, если я в ней, иначе первая своя
-function queueTarget(){ const l = queueCur(); return l && l.people.includes(state.queue.me) ? l : queueMine()[0]; }
-function queueHits(id){ return queueMine().map(list => ({ list, it: list.items.find(it => String(it.id) === String(id)) })).filter(x => x.it); }
+// Открытая очередь; null - обзор всех сразу
+function queueCur(){ const id = localStorage.getItem('anime_queue_open'); return queueLists().find(l => l.id === id) || null; }
+// Куда добавляет поле под очередями: выбранное в списке рядом с ним
+function queueTarget(){ const all = queueLists(), id = document.getElementById('queueTo').value; return queueCur() || all.find(l => l.id === id) || queueMine()[0] || all[0]; }
+// Выпадающий список у кнопки: куда добавить или перенести
+function queueMenu(anchor, items){
+  document.getElementById('qMenu')?.remove();
+  const m = document.createElement('div'), r = anchor.getBoundingClientRect();
+  m.id = 'qMenu'; m.className = 'q-menu';
+  items.forEach(({ text, on, act }) => { const b = qBtn('', text, on, () => { m.remove(); act(); }); b.innerHTML = `<span>${esc(text)}</span>${on ? icon('check', 'ico-sm') : ''}`; m.appendChild(b); });
+  (document.fullscreenElement || document.body).appendChild(m);
+  m.style.left = Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8)) + 'px';
+  m.style.top = (r.bottom + 6 + m.offsetHeight > innerHeight ? Math.max(8, r.top - m.offsetHeight - 6) : r.bottom + 6) + 'px';
+  setTimeout(() => ['click', 'scroll', 'keydown'].forEach(ev => window.addEventListener(ev, e => { if(!m.contains(e.target)) m.remove(); }, { once: true, capture: true })));
+}
+function queueHas(l, id){ return l.items.some(it => String(it.id) === String(id)); }
+function queueAddMenu(anchor, id, done){
+  const all = queueLists(), add = async l => { if(await queueEdit({ action: 'add', list: l.id, id: String(id) })) done?.(); };
+  if(all.length === 1){ add(all[0]); return; }
+  queueMenu(anchor, all.map(l => ({ text: l.name, on: queueHas(l, id), act: () => queueHas(l, id) ? toast(`Уже есть в "${l.name}"`) : add(l) })));
+}
+async function queueMove(l, it, to){
+  if(await queueEdit({ action: 'move', list: l.id, id: String(it.id), to: to.id })) toast(`Перенесено в "${to.name}"`);
+}
+function queueMoveMenu(anchor, l, it){
+  const rest = queueLists().filter(x => x.id !== l.id);
+  if(!rest.length){ toast('Других очередей нет'); return; }
+  queueMenu(anchor, rest.map(x => ({ text: x.name, on: queueHas(x, it.id), act: () => queueMove(l, it, x) })));
+}
+// "За" не все, но хотя бы двое: очередь ровно этих людей или предложение её создать
+function queueSplit(l, it){
+  const yes = l.people.filter(n => it.votes[n] === 1);
+  if(it.state !== 'next' || yes.length < 2 || yes.length === l.people.length) return null;
+  const to = queueLists().find(x => x.id !== l.id && x.people.length === yes.length && yes.every(n => x.people.includes(n)));
+  const b = qBtn('', `За: ${yes.join(' и ')}. Перенести в их очередь`, false, async () => {
+    const res = to || (await queueEdit({ action: 'new', name: yes.join(' + '), people: yes }));
+    if(res) queueMove(l, it, to || queueLists().find(x => x.id === res.list));
+  });
+  b.innerHTML = icon('move', 'ico-sm') + `<span>${esc(to ? to.name : 'Новая: ' + yes.join(' + '))}</span>`;
+  b.classList.add('primary');
+  return b;
+}
+function queueHits(id){ return queueLists().map(list => ({ list, it: list.items.find(it => String(it.id) === String(id)) })).filter(x => x.it); }
 function queueNew(l){ return l.people.includes(state.queue.me) ? l.items.filter(it => it.state === 'next' && !it.votes[state.queue.me] && !queueSeenByAll(l, it)).length : 0; }
 // Статус друга по этому аниме - из списков Shikimori, ники там бывают в другом регистре
 function queueRate(it, nick){
@@ -3035,7 +3083,7 @@ async function queueSet(l, it, to, step = 0){
 function renderQueueBtns(){
   const box = document.getElementById('queueBtns');
   if(!box || !state.queue || !state.anime) return;
-  const id = String(state.anime.id), hits = queueHits(id), rest = queueMine().filter(l => !hits.some(h => h.list.id === l.id));
+  const id = String(state.anime.id), hits = queueHits(id), rest = queueLists().filter(l => !hits.some(h => h.list.id === l.id));
   box.innerHTML = '';
   hits.forEach(({ list, it }) => {
     const tag = document.createElement('span');
@@ -3066,7 +3114,7 @@ function queueRandom(){
   openAnime(state.queuePick[Math.floor(Math.random() * state.queuePick.length)].id);
 }
 function closeQueueSearch(){ state.queueFound = null; document.getElementById('queueInput').value = ''; renderQueue(); }
-function queueOpen(id){ localStorage.setItem('anime_queue', id); state.queueForm = null; state.queueFound = null; renderQueue(); }
+function queueOpen(id){ localStorage.setItem('anime_queue_open', id); state.queueForm = null; state.queueFound = null; renderQueue(); }
 function queueForm(id){ state.queueForm = state.queueForm === id ? null : id; renderQueueBar(); document.getElementById('queueName')?.focus(); }
 async function queueFormSave(e){
   e.preventDefault();
@@ -3082,13 +3130,36 @@ function renderQueueBar(){
   const bar = document.getElementById('queueBar'), cur = queueCur(), me = state.queue.me, form = state.queueForm;
   if(form && bar.querySelector('.q-form')?.dataset.form === form) return;  // свежие данные пришли, пока набирают название
   const edit = form && form !== 'new' ? queueLists().find(l => l.id === form) : null;
-  bar.innerHTML = `<div class="q-chips">${queueLists().map(l => `<button type="button" class="${l === cur ? 'active' : ''}${l.people.includes(me) ? '' : ' other'}" onclick="queueOpen(${jsa(l.id)})"
+  bar.innerHTML = `<div class="q-chips"><button type="button" class="${cur ? '' : 'active'}" onclick="queueOpen('')">Все</button>${queueLists().map(l => `<button type="button" class="${l === cur ? 'active' : ''}" onclick="queueOpen(${jsa(l.id)})"
       title="${esc(l.people.join(', '))}">${esc(l.name)}${queueNew(l) ? `<span class="q-cnt">${queueNew(l)}</span>` : ''}</button>`).join('')}<button type="button" onclick="queueForm('new')">+ Новая</button></div>
     ${form ? `<form class="q-form" data-form="${esc(form)}" onsubmit="queueFormSave(event)"><input id="queueName" maxlength="40" required placeholder="Название, например: Вечером вдвоём" value="${esc(edit?.name || '')}">
-      <div class="q-who">${state.queue.people.map(n => `<label class="toggle"><input type="checkbox" value="${esc(n)}" ${n === me ? 'checked disabled' : !edit || edit.people.includes(n) ? 'checked' : ''}> ${esc(n)}</label>`).join('')}</div>
+      <div class="q-who">${state.queue.people.map(n => `<label class="toggle"><input type="checkbox" value="${esc(n)}" ${!edit || edit.people.includes(n) ? 'checked' : ''}> ${esc(n)}</label>`).join('')}</div>
       <button class="primary small" type="submit">${edit ? 'Сохранить' : 'Создать'}</button><button type="button" class="small" onclick="queueForm(null)">Отмена</button></form>` : ''}
-    ${cur && !form ? `<div class="q-info"><span>${esc(cur.people.join(', '))}</span>${cur.people.includes(me)
-      ? `<button type="button" class="small" onclick="queueForm(${jsa(cur.id)})">Изменить</button><button type="button" class="small" onclick="queueDelete(${jsa(cur.id)})">Удалить</button>` : '<span>Очередь без тебя, только посмотреть</span>'}</div>` : ''}`;
+    ${cur && !form ? `<div class="q-info"><span>${esc(cur.people.join(', '))}</span><button type="button" class="small" onclick="queueForm(${jsa(cur.id)})">Изменить</button><button type="button" class="small" onclick="queueDelete(${jsa(cur.id)})">Удалить</button></div>` : ''}`;
+  const to = document.getElementById('queueTo'), keep = to.value;
+  to.innerHTML = queueLists().map(l => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('');
+  if([...to.options].some(o => o.value === keep)) to.value = keep;
+  to.classList.toggle('hidden', !!cur || queueLists().length < 2);  // в открытой очереди и так ясно, куда
+}
+// Обзор: каждая очередь - одна строка, сначала то, что смотрим, потом что дальше. Просмотренное - числом
+function renderQueueOverview(grid){
+  queueLists().forEach(l => {
+    const block = document.createElement('div'), n = s => l.items.filter(it => it.state === s).length;
+    const open = [...l.items.filter(it => it.state === 'watching'), ...l.items.filter(it => it.state === 'next')];
+    block.className = 'row-block q-over';
+    block.innerHTML = `<div class="row-head"><div class="row-title" onclick="queueOpen(${jsa(l.id)})">${esc(l.name)}<span class="row-count">${l.items.length}</span><span class="row-chev">${icon('chev-right', 'ico-sm')}</span></div>
+      <span class="q-sum">${[n('watching') && `смотрим ${n('watching')}`, n('next') && `дальше ${n('next')}`, n('done') && `посмотрели ${n('done')}`, n('dropped') && `бросили ${n('dropped')}`].filter(Boolean).join(', ') || 'пусто'}</span></div><div class="row-track"></div>`;
+    open.forEach(it => {
+      const w = it.state === 'watching', tot = queueTotal(it), yes = l.people.filter(p => it.votes[p] === 1).length, no = l.people.filter(p => it.votes[p] === -1).length;
+      const card = makeCard(it, { queue: false, subText: w ? `дальше серия ${queueNextEp(it)}` : `от ${it.by}`, ...(w ? { startEp: queueNextEp(it), progressPct: tot ? Math.round(it.ep / tot * 100) : 0 } : {}),
+        bottomBadge: w ? `Смотрим: ${it.ep} из ${tot || '?'}` : `За ${yes} из ${l.people.length}${no ? `, против ${no}` : ''}` });
+      const move = qBtn('', 'Перенести в другую очередь', false, () => queueMoveMenu(move, l, it)), split = queueSplit(l, it);
+      move.innerHTML = icon('move', 'ico-sm') + '<span>Перенести</span>';
+      card.querySelector('.info').appendChild(qRow(split || move));
+      block.querySelector('.row-track').appendChild(card);
+    });
+    grid.appendChild(block);
+  });
 }
 function renderQueue(){
   const grid = document.getElementById('socialGrid'), q = state.queue, l = queueCur();
@@ -3096,14 +3167,16 @@ function renderQueue(){
   if(!q){ grid.innerHTML = emptyStateHtml('👥', 'Очереди - для тех, у кого есть логин', state.me?.guest ? 'Войди под своим логином в настройках.' : 'Загружаю...'); return; }
   renderQueueBar();
   const mine = !!l && l.people.includes(q.me);
-  document.getElementById('queueTools').classList.toggle('hidden', !mine);
-  if(!l){ grid.innerHTML = emptyStateHtml('🍿', 'Очередей пока нет', 'Нажми "+ Новая": дай название и отметь, с кем смотришь.'); return; }
+  document.getElementById('queueTools').classList.toggle('hidden', !queueLists().length);
+  grid.classList.toggle('q-all', !l && !state.queueFound);
+  if(!queueLists().length){ grid.innerHTML = emptyStateHtml('🍿', 'Очередей пока нет', 'Нажми "+ Новая": дай название и отметь, с кем смотришь.'); return; }
   const head = (text, extra = '') => { const h = document.createElement('h3'); h.className = 'q-head'; h.innerHTML = esc(text) + extra; grid.appendChild(h); };
   if(state.queueFound){
     head(`Нашлось: ${state.queueFound.items.length}`, ' <button type="button" class="small" onclick="closeQueueSearch()">К очереди</button>');
     state.queueFound.items.forEach(it => grid.appendChild(makeCard(it)));
     return;
   }
+  if(!l){ renderQueueOverview(grid); return; }
   if(!l.items.length){ grid.innerHTML = emptyStateHtml('🍿', `В "${l.name}" пусто`, 'Вставь ссылки с Shikimori выше или нажми "+" на любой карточке.'); return; }
   const seen = (it, n, all) => { const r = queueRate(it, n); return r && (all || r.status !== 'planned') ? formatSocialStatusLine(r, it) : ''; };
   const next = it => it.state === 'next', against = it => Object.values(it.votes).includes(-1), all = it => l.people.every(n => it.votes[n] === 1);
@@ -3122,20 +3195,24 @@ function renderQueue(){
       const tot = queueTotal(it), watching = it.state === 'watching', vote = next(it) && !done(it);
       const card = makeCard(it, { queue: false, rmTitle: 'Убрать из очереди', subText: watching ? (tot && it.ep >= tot ? 'всё досмотрено' : `дальше серия ${queueNextEp(it)}`) : `от ${it.by}`,
         ...(watching ? { startEp: queueNextEp(it), bottomBadge: `${it.ep} из ${tot || '?'}`, progressPct: tot ? Math.round(it.ep / tot * 100) : 0 } : {}),
-        onRemove: mine ? () => { if(confirm(`Убрать "${it.russian || it.name}" из очереди "${l.name}"?`)) queueEdit({ action: 'remove', list: l.id, id: String(it.id) }); } : null,
-        socialLines: l.people.filter(n => !vote || n !== q.me).map(n => {
+        onRemove: () => { if(confirm(`Убрать "${it.russian || it.name}" из очереди "${l.name}"?`)) queueEdit({ action: 'remove', list: l.id, id: String(it.id) }); },
+        socialLines: [...new Set([...l.people, ...(vote ? Object.keys(it.votes) : [])])].filter(n => !vote || n !== q.me).map(n => {
           const v = it.votes[n], mark = seen(it, n, !vote);
           return { nick: n, status: vote ? { 1: 'completed', '-1': 'dropped' }[v] || 'on_hold' : queueRate(it, n)?.status || 'on_hold',
             text: vote ? [{ 1: 'за', '-1': 'против' }[v] || 'ещё нет оценки', mark].filter(Boolean).join(', ') : mark || 'нет в списке на Shikimori' };
         }) });
-      if(mine){
-        const info = card.querySelector('.info');
+      {
+        const info = card.querySelector('.info'), split = queueSplit(l, it);
+        const move = qBtn('', 'Перенести в другую очередь', false, () => queueMoveMenu(move, l, it));
+        move.innerHTML = icon('move', 'ico-sm');
+        move.classList.add('q-btn-minus');
         if(vote){
-          const r2 = qRow(qBtn('Начали смотреть', 'Перенести в "Смотрим сейчас"', false, () => queueSet(l, it, 'watching')));
+          const r2 = qRow(qBtn('Начали смотреть', 'Перенести в "Смотрим сейчас"', false, () => queueSet(l, it, 'watching')), move);
           r2.classList.add('q-btns-sub');
           info.append(qRow(...queueVoteBtns(l, it)), r2);
+          if(split) info.append(qRow(split));
         } else if(watching){
-          const r2 = qRow(qBtn('Досмотрели', 'В "Посмотрели"', false, () => queueSet(l, it, 'done')), qBtn('Бросили', 'Больше не смотрим', false, () => queueSet(l, it, 'dropped')));
+          const r2 = qRow(qBtn('Досмотрели', 'В "Посмотрели"', false, () => queueSet(l, it, 'done')), qBtn('Бросили', 'Больше не смотрим', false, () => queueSet(l, it, 'dropped')), move);
           r2.classList.add('q-btns-sub');
           const bMinus = qBtn('−', 'На серию назад', false, () => queueSet(l, it, 'watching', -1));
           bMinus.classList.add('q-btn-minus');

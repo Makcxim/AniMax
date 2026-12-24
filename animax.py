@@ -2068,7 +2068,7 @@ def queue_save(q: dict) -> None:
 
 
 def queue_public(user: str) -> dict:
-    """Все очереди: свои первыми. Чужие видны - интересно, что смотрят без тебя, - но менять их нельзя."""
+    """Все очереди: свои первыми. Менять любую может каждый, у кого есть логин."""
     nick = user_nick(user)
     with _queue_lock:
         lists = sorted(queue_load()["lists"].values(), key=lambda x: (nick not in x["people"], x["at"]))
@@ -2099,7 +2099,9 @@ def queue_edit(user: str, body: dict) -> dict:
             if not name:
                 raise ValueError("Как назвать очередь?")
             wanted = body.get("people") if isinstance(body.get("people"), list) else []
-            people = [n for n in queue_people() if n in wanted or n == nick]
+            people = [n for n in queue_people() if n in wanted]
+            if not people:
+                raise ValueError("Отметь, кто в очереди")
         if action == "new":
             if len(q["lists"]) >= 30:
                 raise ValueError("Очередей уже 30, удали лишние")
@@ -2108,13 +2110,12 @@ def queue_edit(user: str, body: dict) -> dict:
         lst = q["lists"].get(lid)
         if not lst:
             raise ValueError("Этой очереди уже нет")
-        if nick not in lst["people"]:
-            raise ValueError("Это очередь без тебя")
         it = lst["items"].get(aid)
         if action == "edit":
+            gone = set(lst["people"]) - set(people)
             lst.update(name=name, people=people)
             for i in lst["items"].values():
-                i["votes"] = {n: v for n, v in i["votes"].items() if n in people}
+                i["votes"] = {n: v for n, v in i["votes"].items() if n not in gone}
         elif action == "delete":
             del q["lists"][lid]
         elif action == "add":
@@ -2123,6 +2124,17 @@ def queue_edit(user: str, body: dict) -> dict:
                 lst["items"][c["id"]] = {**c, "by": nick, "at": time.time() - i / 1000, "votes": {nick: 1}, "state": "next", "ep": 0}
         elif action == "remove":
             lst["items"].pop(aid, None)
+        elif action == "move" and it:
+            to = q["lists"].get(str(body.get("to") or ""))
+            if not to:
+                raise ValueError("Этой очереди уже нет")
+            if to is not lst:
+                del lst["items"][aid]
+                votes = {n: v for n, v in it["votes"].items() if n in to["people"]}
+                there = to["items"].setdefault(aid, {**it, "votes": votes, "at": time.time()})
+                there["votes"] = {**votes, **there["votes"]}
+                if there["state"] == "next":  # там оно уже лежало нетронутым, а здесь его смотрели
+                    there.update(state=it["state"], ep=max(it["ep"], there["ep"]))
         elif action == "vote" and it:
             if body.get("vote") in (1, -1):
                 it["votes"][nick] = body["vote"]
@@ -3016,8 +3028,10 @@ class AnimeHandler(BaseHTTPRequestHandler):
         if rel == "/api/queue":
             out = queue_edit(user, body)
             if body.get("action") == "state":
-                for it in next(x["items"] for x in out["lists"] if x["id"] == out["list"]):
-                    if it["id"] == str(body.get("id")):
+                lst = next(x for x in out["lists"] if x["id"] == out["list"])
+                for it in lst["items"]:
+                    # Поправил очередь, в которой сам не смотришь, - свой Shikimori ни при чём
+                    if it["id"] == str(body.get("id")) and user_nick(user) in lst["people"]:
                         queue_to_shiki(user, it, body.get("step", 0))
             self._send_json(out)
             return

@@ -311,9 +311,9 @@ def queue(ck, **body):
     return (s, d, {x["id"]: x for x in d.get("lists", [])}.get(d.get("list")))
 
 
-s, d, duo = queue(B, action="new", name="  Вечером   вдвоём ", people=["A", "нет такого"])
+s, d, duo = queue(B, action="new", name="  Вечером   вдвоём ", people=["A", "B", "нет такого"])
 D = duo["id"]
-ok("новая очередь: название и состав, создатель внутри", (duo["name"], duo["people"], duo["by"]) == ("Вечером вдвоём", ["A", "B"], "B"))
+ok("новая очередь: название и состав", (duo["name"], duo["people"], duo["by"]) == ("Вечером вдвоём", ["A", "B"], "B"))
 ok("без названия не создаётся", queue(B, action="new", name=" ", people=[])[0] == 400)
 links = "вот https://shikimori.io/animes/z5114-fma и https://shikimori.one/animes/16498-attack-on-titanhttps://shikimori.io/animes/1 https://shikimori.io/animes/5114"
 s, d, x = queue(B, action="add", list=D, text=links)
@@ -324,7 +324,9 @@ ok("то же аниме в двух очередях независимо", que
 s, d, x = queue(B, action="add", list=D, text="/animes/52991 /animes/777 /animes/999")
 ok("скрытое на Shikimori тоже добавляется, лишнее посчитано", (d["added"], d["missed"]) == (2, 1) and next(i for i in x["items"] if i["id"] == "777")["russian"] == "Скрытое")
 ok("и открывается", call("GET", "/anime/api/anime/777", B)[1].get("episodes_total") == 13)
-ok("чужую очередь видно, менять нельзя", D in [i["id"] for i in call("GET", "/queue", C)[1]["lists"]] and [queue(C, action=k, list=D, id="1", vote=1, state="done", name="x", people=[])[0] for k in ("vote", "state", "remove", "edit", "delete")] == [400] * 5)
+ok("очередь без людей не создаётся", queue(B, action="new", name="x", people=[])[0] == 400)
+ok("очередь без меня видна, и менять её можно", D in [i["id"] for i in call("GET", "/queue", C)[1]["lists"]] and queue(C, action="vote", list=D, id="1", vote=1)[0] == 200
+   and queue(C, action="vote", list=D, id="1", vote=0)[0] == 200)
 ok("своя очередь первой", [i["id"] for i in call("GET", "/queue", C)[1]["lists"]] == ["all", D])
 codes = []
 ts = [threading.Thread(target=lambda *z: codes.append(call(*z)[0]), args=("POST", "/queue", ck, {"action": "vote", "list": "all", "id": i, "vote": v})) for ck, v in ((A, 1), (B, 1), (C, -1)) for i in ("5114", "1")]
@@ -382,10 +384,20 @@ prog(B, "5114", "12")
 ok("последняя серия - \"посмотрели\"", item(D, "5114")["state"] == "done")
 prog(A, "16498", "1")
 ok("досмотренное заново не открывается", item(D, "16498")["state"] == "done")
-x = queue(B, action="edit", list=D, name="Наше", people=["C"])[2]
+x = queue(B, action="edit", list=D, name="Наше", people=["B", "C"])[2]
 ok("переименовали и сменили состав, оценка ушедшего снята", (x["name"], x["people"]) == ("Наше", ["B", "C"]) and all("A" not in i["votes"] for i in x["items"]))
 x = queue(B, action="remove", list=D, id="1")[2]
 ok("аниме убирается", "1" not in [i["id"] for i in x["items"]])
+M1 = queue(A, action="new", name="Трое", people=["A", "B", "C"])[2]["id"]
+M2 = queue(A, action="new", name="Двое", people=["A", "B"])[2]["id"]
+queue(A, action="add", list=M1, text="/animes/5114 /animes/16498")
+queue(B, action="vote", list=M1, id="5114", vote=1), queue(C, action="vote", list=M1, id="5114", vote=-1)
+x = {i["id"]: i for i in queue(C, action="move", list=M1, id="5114", to=M2)[1]["lists"]}
+ok("перенос: в старой нет, в новой есть, оценки её людей целы", [i["id"] for i in x[M1]["items"]] == ["16498"] and [(i["id"], i["votes"]) for i in x[M2]["items"]] == [("5114", {"A": 1, "B": 1})])
+queue(A, action="add", list=M2, id="16498"), queue(A, action="state", list=M1, id="16498", state="watching", step=4)
+x = {i["id"]: i for i in queue(A, action="move", list=M1, id="16498", to=M2)[1]["lists"]}
+ok("перенос туда, где уже лежит: без дубля, серия не теряется", not x[M1]["items"] and [(i["state"], i["ep"]) for i in x[M2]["items"] if i["id"] == "16498"] == [("watching", 4)])
+ok("перенос в пропавшую очередь - ошибка, аниме на месте", queue(A, action="move", list=M2, id="5114", to="нет")[0] == 400 and "5114" in [i["id"] for i in queue(A, action="move", list=M2, id="5114", to=M2)[2]["items"]])
 ok("очередь удаляется", queue(C, action="delete", list=D)[0] == 200 and D not in [i["id"] for i in call("GET", "/queue", A)[1]["lists"]])
 
 # оценка
@@ -473,7 +485,7 @@ m._pushed.clear()
 call("GET", connect(B, "B")[1], B)
 for ck in (A, B):
     call("POST", "/data/settings", ck, {"shiki_sync": True})
-QS = queue(A, action="new", name="Отметки", people=["B"])[2]["id"]
+QS = queue(A, action="new", name="Отметки", people=["A", "B"])[2]["id"]
 queue(A, action="add", list=QS, text="/animes/5114 /animes/52991")
 queue(A, action="state", list=QS, id="5114", state="watching")
 ok("\"Начали смотреть\" - на Shikimori \"смотрю\"", until(lambda: rate("A", "5114") == ("watching", 0)))
@@ -495,6 +507,12 @@ ok("просмотренное очередь не портит", rate("A", "511
 call("POST", "/data/settings", B, {"shiki_sync": False})
 queue(B, action="state", list=QS, id="52991", state="watching", step=2), queue(B, action="state", list=QS, id="52991", state="dropped")
 time.sleep(0.6)
+call("POST", "/data/settings", B, {"shiki_sync": True})
+QA = queue(B, action="new", name="Без меня", people=["A"])[2]["id"]
+queue(B, action="add", list=QA, id="52991"), queue(B, action="state", list=QA, id="52991", state="watching", step=2)
+time.sleep(0.6)
+ok("поправил очередь, где сам не смотришь, - свой Shikimori не тронут", rate("B", "52991") is None)
+call("POST", "/data/settings", B, {"shiki_sync": False})
 ok("отметки выключены - очередь на Shikimori не пишет", rate("B", "52991") is None)
 
 # Одно соединение на много запросов, как у Caddy: отказ не должен портить следующий запрос, он может быть чужим
