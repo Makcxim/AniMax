@@ -1239,6 +1239,19 @@ def(113, 'рисунки: цвет, стереть у всех, скрыть у 
   return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
 }, { t: 130000 });
 
+def(114, 'карточка "Сейчас играет": название, серия, постер, время, кнопки работают и на комнату', async () => {
+  const sc = await scene(['B']); const { A, B } = sc; const c = [];
+  await A.ev(`window.__h={}; { const s=MediaSession.prototype.setActionHandler; MediaSession.prototype.setActionHandler=function(n,f){ __h[n]=f; return s.call(this,n,f) }; const q=MediaSession.prototype.setPositionState; MediaSession.prototype.setPositionState=function(p){ window.__pos=p; return q.call(this,p) } } nowPlaying(); 1`);
+  const m = await J(A, `({t:navigator.mediaSession.metadata.title,a:navigator.mediaSession.metadata.artist,i:navigator.mediaSession.metadata.artwork[0].src,name:state.anime.russian,doc:document.title,s:navigator.mediaSession.playbackState})`);
+  c.push([`${m.t} | ${m.a} | ${m.i} | ${m.doc}`, m.t === m.name && /^Серия 5 из \d+ · ./.test(m.a) && /^https?:/.test(m.i) && m.doc.includes(m.name) && m.s === 'playing']);
+  await A.ev(`__h.seekto({seekTime:700}); 1`); await sleep(5000); const d = await delta([A, B]); c.push([`перемотка из карточки у обоих: ${d.pos.map((x) => fx(x, 0)).join('/')}, карточка ${await A.ev('Math.round(__pos.position)')}`, d.pos.every((x) => x > 699 && x < 712) && Math.abs(Number(await A.ev('__pos.position')) - 700) < 12]);
+  await A.ev(`__h.pause(); 1`); await sleep(1500); c.push(['пауза у обоих', await A.ev('videoEl.paused') && await B.ev('videoEl.paused') && await A.ev(`navigator.mediaSession.playbackState==='paused'`)]);
+  await A.ev(`__h.play(); 1`); await waitPlaying([A, B], 15000); await A.ev(`__h.nexttrack(); 1`); const ok = await Promise.all([A, B].map((X) => waitFor(X, `state.streamEp==='6' && !videoEl.paused && videoEl.readyState>=3`, 40000))); await sleep(500);
+  c.push([`следующая серия: ${ok.join('/')}, ${await A.ev('navigator.mediaSession.metadata.artist')}`, ok.every(Boolean) && /^Серия 6/.test(await A.ev('navigator.mediaSession.metadata.artist'))]);
+  await A.ev(`showTab('home'); 1`); c.push(['на главной заголовок обычный', await A.ev('document.title') === 'AniMax']);
+  return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
+}, { t: 130000 });
+
 // ---------- запуск ----------
 async function runCase(c) {
   const run = { dead: false, live: [] };

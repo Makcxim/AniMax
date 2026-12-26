@@ -2158,7 +2158,7 @@ function showTab(tab, fromHash=false){
   document.querySelectorAll('.nav button, .bottom-nav button').forEach(b=>{
     b.classList.toggle('active', b.dataset.tab === navTab);
   });
-  if(tab !== 'detail'){ parkPlayback(); drawSet(false); }
+  if(tab !== 'detail'){ parkPlayback(); drawSet(false); document.title = 'AniMax'; }
   if(!fromHash && tab !== 'row' && tab !== 'detail'){
     const targetHash = tab === 'home' ? '' : ('#' + tab);
     if(location.hash !== targetHash){
@@ -5320,6 +5320,35 @@ function updateTimelineHover(clientX){
     else wrap.requestFullscreen?.();
   };
 })();
+
+// --- Карточка "Сейчас играет" в системе: шторка телефона, виджет Linux, медиаклавиши ---
+function nowPlaying(){
+  const ms = navigator.mediaSession, a = state.anime;
+  if(!ms || !a || !state.streamEp || !videoEl.duration) return;
+  const total = Number(a.episodes_total) || 0, voice = state.voiceKey ? state.voiceLabel : state.autoVoiceTitle, title = a.russian || a.name || 'AniMax';
+  const artist = [`Серия ${state.streamEp}${total ? ` из ${total}` : ''}`, voice].filter(Boolean).join(' · '), art = a.poster || location.origin + API.slice(0, -4) + '/icon-512.png';
+  document.title = `${title}, серия ${state.streamEp} - AniMax`;
+  if(ms.metadata?.title !== title || ms.metadata.artist !== artist) ms.metadata = new MediaMetadata({ title, artist, album: 'AniMax', artwork: [{ src: art }] });
+  const seek = t => { state.userActAt = Date.now(); videoEl.currentTime = Math.max(0, Math.min(videoEl.duration, t)); };  // действие человека: в комнате перемотает у всех
+  const idx = state.episodes.findIndex(e => String(e) === String(state.curEp));
+  const on = (name, fn) => { try{ ms.setActionHandler(name, fn); }catch{} };  // не все кнопки есть в каждом браузере
+  on('play', () => videoEl.play().catch(() => {}));
+  on('pause', () => videoEl.pause());
+  on('seekto', d => seek(d.seekTime));
+  on('seekbackward', d => seek(videoEl.currentTime - (d.seekOffset || 10)));
+  on('seekforward', d => seek(videoEl.currentTime + (d.seekOffset || 10)));
+  on('previoustrack', idx > 0 ? () => stepEpisode(-1) : null);
+  on('nexttrack', hasNextEpisode() ? () => stepEpisode(1) : null);
+  nowPosition();
+}
+function nowPosition(){
+  const ms = navigator.mediaSession, d = videoEl.duration;
+  if(!ms?.setPositionState || !Number.isFinite(d) || !d) return;
+  try{ ms.setPositionState({ duration: d, position: Math.min(d, videoEl.currentTime), playbackRate: videoEl.playbackRate || 1 }); }catch{}
+  ms.playbackState = videoEl.paused ? 'paused' : 'playing';
+}
+['loadedmetadata', 'playing'].forEach(ev => videoEl.addEventListener(ev, nowPlaying));
+['seeked', 'ratechange', 'pause', 'durationchange'].forEach(ev => videoEl.addEventListener(ev, nowPosition));
 
 function startProgressSaver(){
   clearInterval(state.progressTimer);
