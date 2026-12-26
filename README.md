@@ -180,6 +180,18 @@ everse-socks.ps1 -Server me@my-server -Bind 192.168.0.10 -RemotePort 1091
 | HiAnime | EN | sub / dub | AniSkip | логика [ani-cli](https://github.com/pystardust/ani-cli), переписана на Python |
 | Miruro | EN | sub / dub | AniSkip | логика [ani-cli](https://github.com/pystardust/ani-cli), переписана на Python |
 
+Вкладка "Кино": фильмы и сериалы по номеру Кинопоиска (`kp<номер>`, сериал - `kp<номер>s<сезон>`) и ролики YouTube (`yt<номер>`),
+та же страница, плеер, комнаты и история. Ссылку на Кинопоиск или YouTube можно вставить в любой поиск.
+
+| Источник | Что | Как достаётся |
+|---|---|---|
+| Collaps | фильмы и сериалы, все озвучки дорожками одного потока, все сезоны | страница плеера по номеру Кинопоиска; куски видео привязаны к User-Agent, поэтому только через сервер |
+| Kodik | фильмы и первый сезон сериала; подборки и данные Кинопоиска (название, описание, рейтинг) | API Kodik и AnimeParsers |
+| YouTube | ролики, поиск | `yt-dlp` рядом с `animax.py`, выход - `youtube_exit` в config.json |
+
+Ключ [kinopoiskapiunofficial.tech](https://kinopoiskapiunofficial.tech) в `<data_dir>/kinopoisk.token` (бесплатно, 500 запросов в
+день) добавляет поиск и данные самого Кинопоиска; без ключа всё берётся из Kodik.
+
 ## Как устроено
 
 ```

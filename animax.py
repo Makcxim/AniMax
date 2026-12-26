@@ -3,6 +3,7 @@ import base64
 import gzip
 import hashlib
 import hmac
+import html
 import http.client
 import json
 import os
@@ -12,6 +13,7 @@ import shutil
 import socket
 import ssl
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1030,8 +1032,8 @@ def kodik_call(fn):
     raise last_err or ConnectionError("Kodik недоступен")
 
 
-def kodik_translations(shikimori_id: str) -> list:
-    items = kodik_call(lambda p: p.translations(str(shikimori_id), "shikimori"))
+def kodik_translations(shikimori_id: str, id_type: str = "shikimori") -> list:
+    items = kodik_call(lambda p: p.translations(str(shikimori_id), id_type))
     out = []
     for t in items:
         rng = t.get("series_range") or (0, 0)
@@ -1044,8 +1046,8 @@ def kodik_translations(shikimori_id: str) -> list:
     return out
 
 
-def kodik_stream(shikimori_id: str, ep: str, translation_id: str) -> dict:
-    link, max_q, segments = kodik_call(lambda p: p.get_link(str(shikimori_id), "shikimori", int(float(ep or 0)), str(translation_id)))
+def kodik_stream(shikimori_id: str, ep: str, translation_id: str, id_type: str = "shikimori") -> dict:
+    link, max_q, segments = kodik_call(lambda p: p.get_link(str(shikimori_id), id_type, int(float(ep or 0)), str(translation_id)))
     streams = []
     for q in (1080, 720, 480, 360):
         if q <= int(max_q):
@@ -1164,7 +1166,7 @@ def anime_meta(shiki_id: str) -> dict:
             return hit[0]
         for attempt in range(3):
             try:
-                meta = shiki_anime_detail(shiki_id)
+                meta = media_detail(shiki_id)
                 break
             except Exception:
                 if attempt == 2:
@@ -1440,7 +1442,7 @@ def source_order(user: str = OWNER) -> list:
 
 
 def watch_source(src: str, shiki_id: str) -> dict:
-    title, lang, find, _ = SOURCES[src]
+    title, lang, find, _ = sources_for(shiki_id)[src]
     key = (src, shiki_id)
     hit = _found_cache.get(key)
     if not hit or hit[1] < time.time():
@@ -1464,7 +1466,7 @@ def watch_stream(src: str, shiki_id: str, ep: str, voice: str) -> dict:
     res = watch_source(src, shiki_id)
     if "error" in res:
         raise ValueError(res["error"])
-    return SOURCES[src][3](_found_cache[(src, shiki_id)][0]["ref"], ep, voice)
+    return sources_for(shiki_id)[src][3](_found_cache[(src, shiki_id)][0]["ref"], ep, voice)
 
 
 def watch_report(src: str, ok: bool) -> None:
@@ -1475,6 +1477,329 @@ def watch_report(src: str, ok: bool) -> None:
         if ok:
             st["last_ok"] = int(time.time())
         save_data(d)
+
+
+# --- Кино и YouTube: те же страница, плеер, комнаты и история; номер с приставкой вместо номера Shikimori ---
+# kp<номер Кинопоиска> - фильм, kp<номер>s<сезон> - сезон сериала, yt<номер ролика> - ролик YouTube.
+# Данные Кинопоиска (название, описание, рейтинг, постер) - из Kodik: он хранит их у каждого фильма. Видео - Collaps
+# (почти всё, озвучки - дорожки одного потока, сезоны) и Kodik (русское и то, что есть у него; парсер умеет только 1 сезон).
+# Ссылка вида kinopoisk.ru/film/123, sspoisk.ru/film/123 и любое зеркало с /film/ или /series/ - тот же номер.
+
+COLLAPS_BASE = "https://api.namy.ws"
+BROWSER_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"}
+KINO_TYPES = ("foreign-movie,russian-movie,foreign-cartoon,russian-cartoon,soviet-cartoon,multi-part-film,"
+              "foreign-serial,russian-serial,cartoon-serial,documentary-serial")
+KINO_RE = re.compile(r"^kp(\d+)(?:s(\d+))?$")
+KP_LINK = re.compile(r"(?:kinopoisk|poisk|flicksbar)[\w.-]*/(?:film|series)/(\d+)", re.I)
+YT_RE = re.compile(r"^yt([\w-]{11})$")
+YT_LINK = re.compile(r"(?:youtube\.com/(?:watch\?(?:[^ ]*&)?v=|shorts/|live/|embed/)|youtu\.be/)([\w-]{11})")
+YTDLP = os.path.join(BASE_DIR, "yt-dlp")
+KP_TOKEN_FILE = os.path.join(DATA_DIR, "kinopoisk.token")
+# Через какой выход ходить на YouTube (config.json "youtube_exit"): с части серверов он видео не отдаёт. Потоки привязаны к адресу,
+# поэтому смотреть только через этот же выход
+YT_VIA = CONFIG.get("youtube_exit") or ROUTE_ORDER[0]
+_media_cache = {}
+
+
+def _cached(key: str, ttl: int, fn):
+    hit = _media_cache.get(key)
+    if hit and hit[1] > time.time():
+        return hit[0]
+    val = fn()
+    _media_cache[key] = (val, time.time() + ttl)
+    return val
+
+
+def kodik_api(endpoint: str, params: dict) -> list:
+    data, _, _ = fetch_json(f"{KODIK_BASE}/{endpoint}?{urllib.parse.urlencode({'token': KODIK_TOKEN, **params})}", timeout=15)
+    return data.get("results") or []
+
+
+def kp_api(path: str):
+    """Неофициальный API Кинопоиска (kinopoiskapiunofficial.tech): ключ бесплатный, 500 запросов в день, лежит в kinopoisk.token.
+    Без ключа данные Кинопоиска берутся из Kodik, а то, чего у Kodik нет, остаётся без описания и рейтинга."""
+    try:
+        with open(KP_TOKEN_FILE, encoding="utf-8") as f:
+            token = f.read().strip()
+    except FileNotFoundError:
+        return None
+    if not token:
+        return None
+    data, _, _ = fetch_json("https://kinopoiskapiunofficial.tech" + path, headers={"X-API-KEY": token, "Accept": "application/json"}, timeout=15)
+    return data
+
+
+def kp_film(kp: str):
+    return _cached("kpapi:" + kp, 7 * 86400, lambda: kp_api(f"/api/v2.2/films/{kp}"))
+
+
+def kino_rows(kp: str) -> list:
+    """Все озвучки фильма в Kodik, у каждой - данные Кинопоиска и сезоны."""
+    return _cached("kodik:" + kp, 6 * 3600, lambda: kodik_api("search", {"kinopoisk_id": kp, "with_material_data": "true", "with_seasons": "true"}))
+
+
+def kino_card(r: dict) -> dict:
+    md = r.get("material_data") or {}
+    serial = "serial" in (r.get("type") or "")
+    return {"id": f"kp{r.get('kinopoisk_id')}" + ("s1" if serial else ""), "media": "kino", "russian": md.get("title") or r.get("title") or "",
+            "name": md.get("title_en") or r.get("title_orig") or "", "poster": md.get("poster_url") or "",
+            "score": md.get("kinopoisk_rating") or md.get("imdb_rating") or "", "year": str(r.get("year") or ""),
+            "kind": "tv" if serial else "movie", "status": "ongoing" if md.get("all_status") == "ongoing" else "released",
+            "episodes": 0, "episodes_aired": 0}
+
+
+def kino_cards(rows: list) -> list:
+    out, seen = [], set()
+    for r in rows:
+        if r.get("kinopoisk_id") and r["kinopoisk_id"] not in seen:
+            seen.add(r["kinopoisk_id"])
+            out.append(kino_card(r))
+    return out
+
+
+def kino_list(section: str, page: int) -> list:
+    """Подборки из Kodik. Строка в его ответе - одна озвучка, поэтому берём с запасом и склеиваем по фильму."""
+    year = time.localtime().tm_year
+    params = {"with_material_data": "true", "limit": 100,
+              "types": "foreign-serial,russian-serial" if section == "serials" else "foreign-movie,russian-movie"}
+    if section == "new":
+        params.update(sort="updated_at", year=f"{year - 1},{year}")
+    else:
+        params.update(sort="kinopoisk_rating", year=",".join(str(y) for y in range(year - 3, year + 1)))
+    rows = kodik_api("list", params)
+    if section != "new":
+        rows = [r for r in rows if ((r.get("material_data") or {}).get("kinopoisk_votes") or 0) >= 3000]
+    return kino_cards(rows)[(page - 1) * 30:page * 30]
+
+
+def kino_search(q: str) -> list:
+    m = KP_LINK.search(q) or re.fullmatch(r"\s*(\d{3,9})\s*", q)
+    found = None if m else _try(kp_api, "/api/v2.1/films/search-by-keyword?" + urllib.parse.urlencode({"keyword": q}))
+    if m:
+        try:
+            d = kino_detail("kp" + m.group(1))
+            return [{**{k: d[k] for k in ("media", "russian", "name", "poster", "score", "year", "kind", "status")},
+                     "id": d["id"] + ("s1" if d["kind"] == "tv" else ""), "episodes": 0, "episodes_aired": 0}]
+        except LookupError:
+            return []
+    if found:
+        return [{"id": f"kp{f['filmId']}" + ("s1" if f.get("type") in ("TV_SERIES", "MINI_SERIES") else ""), "media": "kino",
+                 "russian": f.get("nameRu") or f.get("nameEn") or "", "name": f.get("nameEn") or "", "poster": f.get("posterUrlPreview") or "",
+                 "score": f.get("rating") if re.fullmatch(r"\d\.\d", str(f.get("rating") or "")) else "", "year": str(f.get("year") or ""),
+                 "kind": "tv" if f.get("type") in ("TV_SERIES", "MINI_SERIES") else "movie", "status": "released", "episodes": 0, "episodes_aired": 0}
+                for f in found.get("films") or [] if f.get("filmId")]
+    return kino_cards(kodik_api("search", {"title": q, "types": KINO_TYPES, "with_material_data": "true", "limit": 100}))[:30]
+
+
+def _js_json(page: str, key: str):
+    """Значение JSON после `key:` в скрипте страницы плеера."""
+    i = page.find(key + ":")
+    if i < 0:
+        return None
+    j = i + len(key) + 1
+    while j < len(page) and page[j] in " \t\n":
+        j += 1
+    try:
+        return json.JSONDecoder().raw_decode(page, j)[0]
+    except ValueError:
+        return None
+
+
+def collaps_info(kp: str):
+    """Плеер Collaps по номеру Кинопоиска: поток HLS со всеми озвучками дорожками, у сериала - по сезонам и сериям."""
+    def get():
+        try:
+            page, _, _ = fetch_text(f"{COLLAPS_BASE}/embed/kp/{kp}", headers=BROWSER_UA, timeout=15)
+        except ConnectionError as e:
+            if "HTTP 404" in str(e):
+                return None
+            raise
+        title = re.search(r"<title>([^<]*)", page)
+        poster = re.search(r'poster:\s*"([^"]+)"', page)
+        out = {"title": html.unescape(title.group(1)).split(" / ")[0].strip() if title else "", "poster": poster.group(1) if poster else "",
+               "film": None, "seasons": {}}
+        seasons = _js_json(page, "seasons")
+        if isinstance(seasons, list):
+            for s in seasons:
+                if s.get("blocked"):
+                    continue
+                eps = {str(e.get("episode")): {"hls": e.get("hls"), "names": (e.get("audio") or {}).get("names") or []}
+                       for e in s.get("episodes") or [] if e.get("hls")}
+                if eps:
+                    out["seasons"][int(s.get("season") or 1)] = eps
+        else:
+            hls = re.search(r'hls:\s*"([^"]+)"', page)
+            audio = _js_json(page, "audio") or {}
+            if hls:
+                out["film"] = {"hls": hls.group(1), "names": audio.get("names") or []}
+        return out if out["film"] or out["seasons"] else None
+    return _cached("collaps:" + kp, 3600, get)
+
+
+def _try(fn, *a):
+    try:
+        return fn(*a)
+    except Exception as e:
+        print("Кино:", fn.__name__, repr(e)[:200], flush=True)
+        return None
+
+
+def kino_detail(xid: str) -> dict:
+    m = KINO_RE.match(xid)
+    if not m:
+        raise LookupError("Нет такого фильма")
+    kp, season = m.group(1), int(m.group(2) or 0)
+    rows = _try(kino_rows, kp) or []
+    col = _try(collaps_info, kp)
+    if not rows and not col:
+        raise LookupError("Этого фильма нет ни в Kodik, ни в Collaps")
+    md = next((r["material_data"] for r in rows if r.get("material_data")), {})
+    k = _try(kp_film, kp) or {}
+    if k:  # данные самого Кинопоиска поверх того, что хранит Kodik
+        md = {**md, "title": k.get("nameRu") or k.get("nameOriginal") or md.get("title"), "title_en": k.get("nameOriginal") or k.get("nameEn") or md.get("title_en"),
+              "poster_url": k.get("posterUrl") or md.get("poster_url"), "kinopoisk_rating": k.get("ratingKinopoisk") or md.get("kinopoisk_rating"),
+              "imdb_rating": k.get("ratingImdb") or md.get("imdb_rating"), "year": k.get("year") or md.get("year"),
+              "description": k.get("description") or k.get("shortDescription") or md.get("description"),
+              "genres": [g["genre"] for g in k.get("genres") or [] if g.get("genre")] or md.get("genres")}
+    r0 = rows[0] if rows else {}
+    serial = bool(k["serial"]) if "serial" in k else "serial" in (r0.get("type") or "") if rows else bool(col["seasons"])
+    seasons = sorted({int(s) for r in rows for s in (r.get("seasons") or {}) if str(s).isdecimal()} | set((col or {}).get("seasons") or {}))
+    seasons = [s for s in seasons if s > 0] or seasons
+    eps = 1
+    if serial:
+        season = season if season in seasons else (seasons[0] if seasons else 1)
+        eps = max([len(((r.get("seasons") or {}).get(str(season)) or {}).get("episodes") or {}) for r in rows]
+                  + [len(((col or {}).get("seasons") or {}).get(season) or {}), 1])
+    # У сериала в Kodik название озвучки с сезоном и серией: "Игра престолов (8 сезон) - 1 серия"
+    title = re.sub(r"\s*\(\d+ сезон\).*$", "", md.get("title") or (col or {}).get("title") or r0.get("title") or "")
+    return {"id": xid, "mal_id": "", "media": "kino", "kp": kp, "season": season if serial else 0, "seasons": seasons if serial else [],
+            "name": md.get("title_en") or r0.get("title_orig") or "", "russian": title + (f": сезон {season}" if serial and len(seasons) > 1 else ""),
+            "english": md.get("title_en") or "", "poster": md.get("poster_url") or (col or {}).get("poster") or "",
+            "score": md.get("kinopoisk_rating") or md.get("imdb_rating") or "", "year": str(md.get("year") or r0.get("year") or ""),
+            "episodes": eps, "episodes_total": eps, "episodes_aired": eps, "kind": "tv" if serial else "movie",
+            "status": "ongoing" if md.get("all_status") == "ongoing" else "released", "genres": md.get("genres") or [],
+            "description": md.get("description") or ""}
+
+
+def kino_franchise(xid: str) -> dict:
+    d = kino_detail(xid)
+    return {"items": [{"id": f"kp{d['kp']}s{s}", "name": f"Сезон {s}", "year": "", "kind": "сериал", "poster": d["poster"], "date": s,
+                       "current": s == d["season"], "my": None} for s in d["seasons"]] if len(d["seasons"]) > 1 else []}
+
+
+def collaps_find(meta):
+    col = collaps_info(meta["kp"])
+    if not col:
+        return None
+    items = {"1": col["film"]} if meta["kind"] == "movie" and col["film"] else col["seasons"].get(meta["season"]) or {}
+    if not items:
+        return None
+    names = []
+    for it in items.values():
+        names += [n for n in it["names"] if n not in names and n.lower() != "delete"]
+    voices = [{"id": n, "title": n, "type": "voice", "episodes": len(items)} for n in names] or [{"id": "", "title": "Collaps", "type": "voice", "episodes": len(items)}]
+    return {"ref": {"kp": meta["kp"], "season": meta["season"] if meta["kind"] != "movie" else 0}, "voices": voices,
+            "episodes": sorted(items, key=lambda e: int(e) if e.isdecimal() else 0)}
+
+
+def collaps_stream(ref, ep, voice):
+    col = collaps_info(ref["kp"])
+    it = col["film"] if not ref["season"] else (col["seasons"].get(ref["season"]) or {}).get(str(ep))
+    if not it:
+        raise ValueError("Collaps: нет этой серии")
+    # Озвучки - дорожки одного потока: страница включает нужную по номеру (имя дорожки в плейлисте кончается номером)
+    audio = it["names"].index(voice) if voice in it["names"] else None
+    # Куски видео Collaps привязаны к User-Agent, с которым открыли страницу плеера (у любого другого браузера - 410),
+    # поэтому только через сервер и с тем же User-Agent, напрямую из браузера нельзя
+    urls = {k: v for k, v in make_all_routes(it["hls"], BROWSER_UA).items() if k != "direct"}
+    return {"streams": [{"quality": "Авто", "hls": True, "urls": urls, "audio": audio}], "skips": [], "iframe": None}
+
+
+def kodik_kp_find(meta):
+    if meta["kind"] != "movie" and meta["season"] != 1:
+        return None  # парсер Kodik открывает только первый сезон
+    voices = kodik_translations(meta["kp"], "kinopoisk")
+    if not voices:
+        return None
+    eps = ["1"] if meta["kind"] == "movie" else _eps_list(max(v["episodes"] for v in voices) or meta["episodes"])
+    return {"ref": {"kp": meta["kp"], "film": meta["kind"] == "movie"}, "voices": voices, "episodes": eps}
+
+
+def kodik_kp_stream(ref, ep, voice):
+    return {**kodik_stream(ref["kp"], "0" if ref["film"] else ep, voice, "kinopoisk"), "iframe": None}
+
+
+def yt_dlp(*args, timeout: int = 60) -> dict:
+    sp = SOCKS_PROXIES[YT_VIA]
+    cmd = [sys.executable, YTDLP, "-J", "--no-warnings", "--no-playlist"] + (["--proxy", f"socks5://{sp[0]}:{sp[1]}"] if sp else []) + list(args)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0:
+        raise ValueError("YouTube: " + (r.stderr.strip().splitlines() or ["не ответил"])[-1][:200])
+    return json.loads(r.stdout)
+
+
+def yt_info(vid: str) -> dict:
+    # Адрес потока живёт около 6 часов - держим час
+    return _cached("yt:" + vid, 3600, lambda: yt_dlp(f"https://www.youtube.com/watch?v={vid}"))
+
+
+def yt_card(e: dict) -> dict:
+    vid = e.get("id") or ""
+    mins = int(e.get("duration") or 0) // 60
+    return {"id": "yt" + vid, "media": "yt", "russian": e.get("title") or "", "name": e.get("channel") or e.get("uploader") or "",
+            "poster": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg", "score": "", "year": f"{mins // 60}:{mins % 60:02d}" if mins >= 60 else f"{mins} мин" if mins else "",
+            "kind": "youtube", "status": "released", "episodes": 1, "episodes_aired": 1}
+
+
+def yt_search(q: str) -> list:
+    m = YT_LINK.search(q)
+    if m:
+        return [yt_card(yt_info(m.group(1)))]
+    found = _cached("yts:" + q.lower(), 3600, lambda: yt_dlp("--flat-playlist", f"ytsearch20:{q}"))
+    return [yt_card(e) for e in found.get("entries") or [] if e.get("id") and len(e["id"]) == 11]
+
+
+def yt_detail(xid: str) -> dict:
+    m = YT_RE.match(xid)
+    if not m:
+        raise LookupError("Нет такого ролика")
+    d = yt_info(m.group(1))
+    return {**yt_card(d), "id": xid, "mal_id": "", "english": "", "episodes_total": 1, "genres": [], "year": (d.get("upload_date") or "")[:4],
+            "description": (d.get("description") or "")[:3000]}
+
+
+def yt_find(meta):
+    return {"ref": meta["id"][2:], "voices": [{"id": "", "title": "YouTube", "type": "voice", "episodes": 1}], "episodes": ["1"]}
+
+
+def yt_stream(ref, ep, voice):
+    fmts = [f for f in yt_info(ref).get("formats") or [] if (f.get("protocol") or "").startswith("m3u8") and f.get("manifest_url")]
+    if not fmts:
+        _media_cache.pop("yt:" + ref, None)
+        raise ValueError("YouTube не дал поток")
+    return {"streams": [{"quality": "Авто", "hls": True, "urls": {YT_VIA: sign_proxy_url(fmts[0]["manifest_url"], {}, YT_VIA)}, "audio": None}],
+            "skips": [], "iframe": None}
+
+
+KINO_SOURCES = {"collaps": ("Collaps", "ru", collaps_find, collaps_stream), "kodik": ("Kodik", "ru", kodik_kp_find, kodik_kp_stream)}
+YT_SOURCES = {"youtube": ("YouTube", "en", yt_find, yt_stream)}
+
+
+def sources_for(xid: str) -> dict:
+    return YT_SOURCES if xid.startswith("yt") else KINO_SOURCES if xid.startswith("kp") else SOURCES
+
+
+def media_detail(xid: str) -> dict:
+    return yt_detail(xid) if xid.startswith("yt") else kino_detail(xid) if xid.startswith("kp") else shiki_anime_detail(xid)
+
+
+def media_link(q: str) -> list:
+    """Вставили ссылку на Кинопоиск или YouTube в обычный поиск - сразу этот фильм или ролик."""
+    if YT_LINK.search(q):
+        return yt_search(q)
+    if KP_LINK.search(q):
+        return kino_search(q)
+    return []
 
 
 # --- Кэш лент: ответ сразу (из памяти или с диска), обновление в фоне ---
@@ -2995,16 +3320,42 @@ class AnimeHandler(BaseHTTPRequestHandler):
             if not q:
                 self._send_json({"items": []})
                 return
-            self._send_json({"items": shiki_search(q)})
+            self._send_json({"items": media_link(q) or shiki_search(q)})
+            return
+
+        if rel == "/api/kino":
+            section = (qs.get("section") or ["popular"])[0]
+            section = section if section in ("popular", "new", "serials") else "popular"
+            page = (qs.get("page") or ["1"])[0]
+            page = min(10, max(1, int(page))) if page.isdecimal() else 1
+            q = (qs.get("q") or [""])[0].strip()[:200]
+            try:
+                items = kino_search(q) if q else cached_feed(f"kino:{section}", 6 * 3600, lambda: kino_list(section, 1) + kino_list(section, 2))["data"][(page - 1) * 30:page * 30]
+            except Exception as e:
+                self._send_json({"error": str(e)[:200]}, 502)
+                return
+            self._send_json({"items": items})
+            return
+
+        if rel == "/api/yt":
+            q = (qs.get("q") or [""])[0].strip()[:200]
+            try:
+                self._send_json({"items": yt_search(q) if q else []})
+            except Exception as e:
+                self._send_json({"error": str(e)[:200]}, 502)
             return
 
         if rel.startswith("/api/anime/") and rel.endswith("/franchise"):
-            self._send_json(shiki_franchise(rel.split("/")[3], self._user()))
+            fid = rel.split("/")[3]
+            self._send_json(shiki_franchise(fid, self._user()) if fid.isdecimal() else kino_franchise(fid) if fid.startswith("kp") else {"items": []})
             return
 
         if rel.startswith("/api/anime/"):
             shiki_id = rel.split("/api/anime/", 1)[1].strip("/")
-            self._send_json(shiki_anime_detail(shiki_id))
+            try:
+                self._send_json(media_detail(shiki_id))
+            except (LookupError, ValueError) as e:
+                self._send_json({"error": str(e)[:200]}, 404)
             return
 
         if rel == "/api/shikimori/list":
@@ -3054,14 +3405,16 @@ class AnimeHandler(BaseHTTPRequestHandler):
             return
 
         if rel == "/api/watch/sources":
-            order = source_order(self._user())
-            self._send_json({"order": order, "titles": {k: SOURCES[k][0] for k in order}})
+            xid = (qs.get("shikimori_id") or [""])[0].strip()
+            srcs = sources_for(xid)
+            order = source_order(self._user()) if srcs is SOURCES else list(srcs)
+            self._send_json({"order": order, "titles": {k: srcs[k][0] for k in order}})
             return
 
         if rel == "/api/watch/source":
             src = (qs.get("src") or [""])[0].strip()
             shiki_id = (qs.get("shikimori_id") or [""])[0].strip()
-            if src not in SOURCES:
+            if src not in sources_for(shiki_id):
                 self._send_json({"error": "unknown source"}, 404)
                 return
             self._send_json(watch_source(src, shiki_id))
@@ -3072,7 +3425,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
             shiki_id = (qs.get("shikimori_id") or [""])[0].strip()
             ep = (qs.get("ep") or ["1"])[0].strip()
             voice = (qs.get("voice") or [""])[0].strip()
-            if src not in SOURCES:
+            if src not in sources_for(shiki_id):
                 self._send_json({"error": "unknown source"}, 404)
                 return
             self._send_json(watch_stream(src, shiki_id, ep, voice))

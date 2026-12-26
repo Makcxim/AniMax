@@ -1360,6 +1360,7 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
   <nav class="nav">
     <button data-tab="home" class="active" onclick="showTab('home')">Главная</button>
     <button data-tab="catalog" onclick="showTab('catalog')">Каталог</button>
+    <button data-tab="kino" onclick="showTab('kino')">Кино</button>
     <button data-tab="social" onclick="showTab('social')">Вместе<span class="q-cnt hidden"></span></button>
     <button data-tab="shiki" onclick="showTab('shiki')">Мой список</button>
     <button data-tab="scores" onclick="showTab('scores')">Оценки</button>
@@ -1433,6 +1434,22 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
     </div>
     <div id="catGrid" class="grid dense"></div>
     <div class="more-wrap"><button id="catMore" class="hidden" onclick="loadCatalog(false)">Показать ещё</button></div>
+  </section>
+
+  <!-- КИНО И YOUTUBE -->
+  <section id="view-kino" class="hidden">
+    <div class="page-head"><h2>Кино и YouTube</h2></div>
+    <div class="tabs" id="kinoTabs">
+      <button data-k="popular" class="active" onclick="setKino('popular')">Популярные фильмы</button>
+      <button data-k="new" onclick="setKino('new')">Новые фильмы</button>
+      <button data-k="serials" onclick="setKino('serials')">Сериалы</button>
+      <button data-k="yt" onclick="setKino('yt')">YouTube</button>
+    </div>
+    <form class="toolbar" onsubmit="kinoSubmit(event)"><div class="toolbar-group" style="flex:1">
+      <input id="kinoInput" style="flex:1;min-width:200px" placeholder="Название, ссылка на Кинопоиск или YouTube">
+      <button class="primary small" type="submit">Найти</button></div></form>
+    <div id="kinoGrid" class="grid dense"></div>
+    <div class="more-wrap"><button id="kinoMore" class="hidden" onclick="loadKino(false)">Показать ещё</button></div>
   </section>
 
   <!-- SOCIAL (ВМЕСТЕ) -->
@@ -1670,6 +1687,7 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
 <nav class="bottom-nav">
   <button data-tab="home" class="active" onclick="showTab('home')"><span class="bn-ico"><svg class="ico" aria-hidden="true"><use href="#ico-home"/></svg></span>Главная</button>
   <button data-tab="catalog" onclick="showTab('catalog')"><span class="bn-ico"><svg class="ico" aria-hidden="true"><use href="#ico-catalog"/></svg></span>Каталог</button>
+  <button data-tab="kino" onclick="showTab('kino')"><span class="bn-ico"><svg class="ico" aria-hidden="true"><use href="#ico-film"/></svg></span>Кино</button>
   <button data-tab="social" onclick="showTab('social')"><span class="bn-ico"><svg class="ico" aria-hidden="true"><use href="#ico-users"/></svg></span>Вместе<span class="q-cnt hidden"></span></button>
   <button data-tab="shiki" onclick="showTab('shiki')"><span class="bn-ico"><svg class="ico" aria-hidden="true"><use href="#ico-list"/></svg></span>Список</button>
   <button data-tab="scores" onclick="showTab('scores')"><span class="bn-ico"><svg class="ico" aria-hidden="true"><use href="#ico-star"/></svg></span>Оценки</button>
@@ -2151,7 +2169,7 @@ function saveSourcePref(animeId){
 function showTab(tab, fromHash=false){
   if(tab !== 'detail' && tab !== 'row') state.prevTab = tab;
   state.tab = tab;
-  ['home','row','catalog','social','shiki','scores','playlists','detail'].forEach(t=>{
+  ['home','row','catalog','kino','social','shiki','scores','playlists','detail'].forEach(t=>{
     document.getElementById('view-' + t).classList.toggle('hidden', t !== tab);
   });
   const navTab = tab === 'row' ? 'home' : tab;
@@ -2170,6 +2188,7 @@ function showTab(tab, fromHash=false){
   // Что начал смотреть, сразу видно в "Продолжить"; без изменений ряды остаются на своём месте
   else if(tab === 'home' && state.homeSig !== homeSig()) renderHome();
   if(tab === 'catalog' && !state.catLoaded) loadCatalog(true);
+  if(tab === 'kino' && !state.kinoLoaded) loadKino(true);
   if(tab === 'social') loadSocial(false);
   if(tab === 'shiki' && !state.shikiList) loadShikiList(false);
   if(tab === 'scores') renderScores();
@@ -2254,6 +2273,7 @@ function handleHashChange(){
     return;
   }
   if(h === '#catalog'){ showTab('catalog', true); return; }
+  if(h === '#kino'){ showTab('kino', true); return; }
   if(h === '#social'){ showTab('social', true); return; }
   if(h === '#shiki'){ showTab('shiki', true); return; }
   if(h === '#scores' || h === '#favorites'){ showTab('scores', true); return; }
@@ -2322,7 +2342,8 @@ function makeCard(item, opts={}){
     rm.onclick = e => { e.preventDefault(); e.stopPropagation(); opts.onRemove(); };
     div.querySelector('.poster').appendChild(rm);
   }
-  if(state.queue && opts.queue !== false){
+  // Очереди - только для аниме: они живут отметками Shikimori
+  if(state.queue && opts.queue !== false && /^\d+$/.test(String(item.id))){
     const q = document.createElement('button'), hits = queueHits(item.id), inQueue = hits.length > 0;
     q.type = 'button'; q.className = 'card-q' + (inQueue ? ' on' : ''); q.textContent = inQueue ? '✓' : '+';
     q.title = inQueue ? 'Уже в очереди: ' + hits.map(h => h.list.name).join(', ') : 'Добавить в очередь';
@@ -2506,6 +2527,7 @@ async function doSearch(e){
       return;
     }
     res.items.forEach(it => grid.appendChild(makeCard(it)));
+    if(res.items.length === 1 && /kinopoisk|poisk|youtu\.?be/i.test(q)) openAnime(res.items[0].id);
   }catch(err){
     grid.innerHTML = emptyStateHtml('⚠', 'Ошибка поиска', err.message);
   }
@@ -3126,6 +3148,7 @@ function renderQueueBtns(){
   if(!box || !state.queue || !state.anime) return;
   const id = String(state.anime.id), hits = queueHits(id);
   box.innerHTML = '';
+  if(!/^\d+$/.test(id)) return;
   const b = qBtn(hits.length ? 'В очереди: ' + hits.map(h => h.list.name).join(', ') : '+ В очередь', 'Выбрать очередь', hits.length, () => queueAddMenu(b, id));
   box.appendChild(b);
 }
@@ -3254,6 +3277,40 @@ function renderQueue(){
   if(Math.abs(window.scrollY - pageY) > 1) window.scrollTo(0, pageY);
 }
 setInterval(() => { if(!document.hidden) loadQueue(); }, 120000);
+
+// --- Кино и YouTube: подборки из Kodik с данными Кинопоиска, поиск, ссылка на Кинопоиск или YouTube открывается сразу ---
+state.kino = { section: 'popular', q: '', page: 1 };
+function setKino(section, q = ''){
+  state.kino = { section, q, page: 1 };
+  document.querySelectorAll('#kinoTabs button').forEach(b => b.classList.toggle('active', b.dataset.k === section));
+  document.getElementById('kinoInput').placeholder = section === 'yt' ? 'Что найти на YouTube или ссылка на ролик' : 'Название, ссылка на Кинопоиск или YouTube';
+  loadKino(true);
+}
+function kinoSubmit(e){
+  e.preventDefault();
+  const q = document.getElementById('kinoInput').value.trim();
+  setKino(/youtu\.?be/i.test(q) ? 'yt' : /kinopoisk|poisk/i.test(q) && state.kino.section === 'yt' ? 'popular' : state.kino.section, q);
+}
+async function loadKino(reset){
+  const k = state.kino, grid = document.getElementById('kinoGrid'), more = document.getElementById('kinoMore');
+  state.kinoLoaded = true;
+  more.classList.add('hidden');
+  if(k.section === 'yt' && !k.q){ grid.innerHTML = emptyStateHtml('▶', 'Найди ролик', 'Напиши, что ищешь, или вставь ссылку на YouTube. Смотреть можно и вместе в комнате.'); return; }
+  if(reset){ k.page = 1; grid.innerHTML = Array(12).fill('<div class="skeleton skel-grid-card"></div>').join(''); } else k.page++;
+  const seq = state.kinoSeq = (state.kinoSeq || 0) + 1;
+  try{
+    const res = await apiFetch(k.section === 'yt' ? '/yt?q=' + encodeURIComponent(k.q) : `/kino?section=${k.section}&page=${k.page}` + (k.q ? '&q=' + encodeURIComponent(k.q) : ''));
+    if(seq !== state.kinoSeq) return;
+    const items = res.items || [];
+    if(reset) grid.innerHTML = items.length ? '' : emptyStateHtml('🔍', 'Ничего не нашлось', 'Попробуй другое название или вставь ссылку на Кинопоиск.');
+    items.forEach(it => grid.appendChild(makeCard(it)));
+    // Вставили ссылку - сразу на страницу фильма или ролика
+    if(reset && items.length === 1 && /kinopoisk|poisk|youtu\.?be|^\d+$/i.test(k.q)) openAnime(items[0].id);
+    more.classList.toggle('hidden', !!k.q || k.section === 'yt' || items.length < 30);
+  }catch(err){
+    if(seq === state.kinoSeq) grid.innerHTML = emptyStateHtml('⚠', 'Не загрузилось', err.message);
+  }
+}
 
 // --- MY SHIKIMORI LIST ---
 const SHIKI_TAB_DEFS = [
@@ -3588,9 +3645,14 @@ function renderDetailHead(){
   const shikiW = state.shikiWatchedMap[String(a.id)] || 0;
   const scoreTxt = formatScore(a.score);
   const relBadge = getReleaseBadge(a);
+  // Кино и YouTube: ни списка Shikimori, ни оценок, ни очередей
+  const isAnime = /^\d+$/.test(String(a.id));
+  const ext = isAnime ? ['https://shikimori.io/animes/' + encodeURIComponent(a.id), 'Shikimori']
+    : a.media === 'yt' ? ['https://www.youtube.com/watch?v=' + encodeURIComponent(String(a.id).slice(2)), 'YouTube']
+    : ['https://www.kinopoisk.ru/' + (a.kind === 'tv' ? 'series/' : 'film/') + encodeURIComponent(a.kp) + '/', 'Кинопоиск'];
   document.getElementById('detailHead').innerHTML = `
     <img class="detail-poster" src="${esc(a.poster)}" alt="">
-    <a class="shiki-link" href="https://shikimori.io/animes/${encodeURIComponent(a.id)}" target="_blank" rel="noopener" title="Открыть на Shikimori"><span>Shikimori</span>${icon('out', 'ico-sm')}</a>
+    <a class="shiki-link" href="${esc(ext[0])}" target="_blank" rel="noopener" title="Открыть: ${esc(ext[1])}"><span>${esc(ext[1])}</span>${icon('out', 'ico-sm')}</a>
     <div class="detail-meta">
       <h1>${esc(a.russian || a.name)}</h1>
       <div class="orig">${esc(a.name)}${a.year ? ' • ' + esc(a.year) : ''}${scoreTxt ? ' • ★ ' + esc(scoreTxt) : ''}</div>
@@ -3598,18 +3660,18 @@ function renderDetailHead(){
         ${relBadge ? `<span class="chip accent">${esc(relBadge.text)}</span>` : (a.status ? `<span class="chip accent">${esc(a.status)}</span>` : '')}
         ${shikiW ? `<span class="chip">Shikimori: ${shikiW} сер.</span>` : ''}
         ${friendScores(a.id).map(([n, s]) => `<span class="chip" title="Оценка друга на Shikimori">${esc(n)} ★ ${s}</span>`).join('')}
-        ${(a.genres||[]).slice(0,6).map(g=>`<button type="button" class="chip" onclick="openCatalogGenre(${jsa(g)})" title="Ещё в этом жанре">${esc(g)}</button>`).join('')}
+        ${(a.genres||[]).slice(0,6).map(g=>isAnime ? `<button type="button" class="chip" onclick="openCatalogGenre(${jsa(g)})" title="Ещё в этом жанре">${esc(g)}</button>` : `<span class="chip">${esc(g)}</span>`).join('')}
       </div>
       <div class="desc clamp" id="descText">${esc(a.description || 'Описание отсутствует.')}</div>
       ${(a.description || '').length > 260 ? `<button type="button" class="desc-more" onclick="document.getElementById('descText').classList.remove('clamp');this.remove()">Показать полностью</button>` : ''}
       <div class="actions">
         <button class="primary" id="watchBtn" onclick="watchCurrent()"></button>
-        ${state.me?.guest ? '' : `<select id="rateSel" title="Мой список на Shikimori" onchange="pickRate(this)">${RATE_OPTIONS.map(([v, t]) =>
+        ${state.me?.guest || !isAnime ? '' : `<select id="rateSel" title="Мой список на Shikimori" onchange="pickRate(this)">${RATE_OPTIONS.map(([v, t]) =>
           `<option value="${v}" ${v === (myRate(a.id)?.status || '') ? 'selected' : ''}>${t}</option>`).join('')}</select>`}
         <span id="queueBtns" class="q-btns"></span>
         ${plNames.length ? `<select onchange="addToPlaylistSelect(this)"><option value="">+ В плейлист...</option>${plNames.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select>` : ''}
       </div>
-      ${state.me?.guest ? '' : `<div class="score-row" id="scoreRow" onmouseleave="scoreHint(0)">${SCORE_WORDS.slice(1).map((w, i) => `<button type="button" class="star" title="${i + 1} - ${w}" aria-label="Оценка ${i + 1}" onmouseenter="scoreHint(${i + 1})" onclick="pickScore(${i + 1})">★</button>`).join('')}<span id="scoreText"></span></div>`}
+      ${state.me?.guest || !isAnime ? '' : `<div class="score-row" id="scoreRow" onmouseleave="scoreHint(0)">${SCORE_WORDS.slice(1).map((w, i) => `<button type="button" class="star" title="${i + 1} - ${w}" aria-label="Оценка ${i + 1}" onmouseenter="scoreHint(${i + 1})" onclick="pickScore(${i + 1})">★</button>`).join('')}<span id="scoreText"></span></div>`}
     </div>`;
   renderQueueBtns();
   updateWatchBtn();
@@ -3626,7 +3688,8 @@ function updateWatchBtn(){
   const btn = document.getElementById('watchBtn');
   if(!btn || !state.anime) return;
   const at = resumeAt(state.curEp);
-  btn.innerHTML = icon('play', 'ico-sm ico-fill') + esc(at ? `Продолжить: серия ${state.curEp}, ${fmtTime(at)}` : `Смотреть: серия ${state.curEp}`);
+  const one = state.episodes.length === 1;
+  btn.innerHTML = icon('play', 'ico-sm ico-fill') + esc(at ? (one ? `Продолжить с ${fmtTime(at)}` : `Продолжить: серия ${state.curEp}, ${fmtTime(at)}`) : one ? 'Смотреть' : `Смотреть: серия ${state.curEp}`);
 }
 function watchCurrent(){
   document.getElementById('videoWrap').scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -4571,6 +4634,11 @@ function tryRouteIndex(st, chain, idx, token){
     hls.loadSource(url);
     hls.attachMedia(v);
     hls.on(Hls.Events.MANIFEST_PARSED, onReady);
+    // Collaps: все озвучки - дорожки одного потока, имя дорожки кончается её номером ("rus2"). Включаем выбранную
+    if(st.audio != null) hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_, d) => {
+      const i = d.audioTracks.findIndex(t => (String(t.name).match(/(\d+)$/) || [])[1] === String(st.audio));
+      if(i >= 0 && hls.audioTrack !== i) hls.audioTrack = i;
+    });
     hls.on(Hls.Events.FRAG_LOADED, (_, d) => { state.reconnectTry = 0; noteFragSpeed(d.frag, hls); });
     // Какой кусок качается сейчас: по его байтам видно, что медленная загрузка идёт, а не зависла
     hls.on(Hls.Events.FRAG_LOADING, (_, d) => { state.loadingFrag = d.frag; });
