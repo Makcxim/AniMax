@@ -595,6 +595,28 @@ section{animation:fadeIn .22s ease}
 /* Маркер: рисунок поверх кадра. Пока он включён, холст забирает клики у видео; кнопки управления остаются над ним */
 .cp-draw{position:absolute;inset:0;width:100%;height:100%;z-index:2;pointer-events:none}
 .cp-draw.on{pointer-events:auto;touch-action:none}
+.draw-bar{position:absolute;right:12px;top:50%;transform:translateY(-50%);z-index:13;display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px;
+  border-radius:14px;background:rgba(10,11,18,.82);border:1px solid var(--border-hi)}
+.video-wrap.cp-drawing .draw-bar{opacity:.25;pointer-events:none}
+.draw-bar button{width:30px;height:30px;min-height:0;padding:0;border-radius:50%;border:2px solid rgba(255,255,255,.25)}
+.draw-bar button.on{border-color:#fff;box-shadow:0 0 0 2px var(--accent)}
+.draw-bar .wide{grid-column:1/-1;width:auto;height:32px;border-radius:9px;border:none;background:rgba(255,255,255,.1);color:#fff;font-size:12px;gap:5px}
+.shiki-link{position:absolute;top:16px;right:16px;z-index:2;display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;
+  background:var(--bg3);border:1px solid var(--border-hi);color:var(--text);font-size:13px;font-weight:600;text-decoration:none}
+.shiki-link:hover{border-color:var(--accent);color:#fff}
+#detailHead .detail-meta h1{padding-right:120px}
+.score-row{display:flex;flex-wrap:wrap;align-items:center;gap:2px}
+.score-row .star{width:30px;height:32px;min-height:0;padding:0;border:none;background:none;color:rgba(255,255,255,.22);font-size:22px;line-height:1}
+.score-row .star.on{color:#fbbf24}
+#scoreText{margin-left:10px;color:var(--muted);font-size:13px}
+@media(max-width:768px){
+  .shiki-link{top:10px;right:10px;padding:0;width:34px;height:34px;justify-content:center}
+  .shiki-link span{display:none}
+  #detailHead .detail-meta h1{padding-right:34px}
+  .detail-meta>.score-row{grid-column:1/-1}
+  .score-row .star{flex:1 1 0;height:40px;font-size:24px}
+  #scoreText{flex:1 0 100%;margin:0}
+}
 .video-wrap.cp-drawing .cp-controls,.video-wrap.cp-drawing .cp-float-actions{opacity:0;pointer-events:none}
 
 .player-footer{
@@ -1155,10 +1177,10 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
   }
   .detail-meta>.actions #watchBtn{grid-column:1 / -1;grid-row:1}
   .detail-meta>.actions #rateSel{grid-column:1;grid-row:2}
-  .detail-meta>.actions #scoreSel{grid-column:2;grid-row:2}
+  .detail-meta>.actions #rateSel{grid-column:1 / -1}
   .detail-meta>.actions #queueBtns{grid-column:1 / -1;grid-row:3}
   .detail-meta>.actions #queueBtns:empty{display:none}
-  .detail-meta>.actions>select:not(#rateSel):not(#scoreSel){grid-column:1 / -1;grid-row:4}
+  .detail-meta>.actions>select:not(#rateSel){grid-column:1 / -1;grid-row:4}
   .detail-meta>.actions button,
   .detail-meta>.actions select{width:100%;min-width:0;min-height:40px}
   .detail-meta>.actions select{
@@ -1211,6 +1233,9 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
   <symbol id="ico-inbox" viewBox="0 0 24 24"><path d="M4 13l3-7h10l3 7v6H4z"/><path d="M4 13h5l1.5 2h3L15 13h5"/></symbol>
   <symbol id="ico-film" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"/></symbol>
   <symbol id="ico-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4"/></symbol>
+  <symbol id="ico-out" viewBox="0 0 24 24"><path d="M6 18L18 6M9 6h9v9"/></symbol>
+  <symbol id="ico-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></symbol>
+  <symbol id="ico-pen-off" viewBox="0 0 24 24"><path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M3 3l18 18"/></symbol>
   <symbol id="ico-move" viewBox="0 0 24 24"><path d="M4 8h13M13 4l4 4-4 4"/><path d="M20 16H7M11 12l-4 4 4 4"/></symbol>
   <symbol id="ico-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
 </svg>
@@ -1270,7 +1295,7 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
       <button type="button" class="primary small" onclick="closeSettings();document.getElementById('loginOverlay').classList.remove('hidden')">Войти</button></div>
 
     <div class="set-h">Просмотр</div>
-    <label class="set-row"><span>Пропускать опенинги и эндинги<small>Каждый новый опенинг один раз покажется</small></span><input type="checkbox" id="setAutoSkip" onchange="saveLocalSettings()"></label>
+    <label class="set-row"><span>Пропускать опенинги и эндинги<small>Каждый новый опенинг один раз покажется</small></span><input type="checkbox" id="setAutoSkip" onchange="autoSkipSet(this.checked)"></label>
     <label class="set-row"><span>Включать следующую серию</span><input type="checkbox" id="setAutoNext" onchange="saveLocalSettings()"></label>
     <label class="set-row"><span>Предзагрузка следующей серии<small>Начало загрузится заранее, переход без ожидания. Около 10 МБ на серию</small></span><input type="checkbox" id="setPreload" onchange="saveLocalSettings()"></label>
     <label class="set-row"><span>Снижать качество, если интернет не успевает</span><input type="checkbox" id="setAutoQuality" onchange="saveLocalSettings()"></label>
@@ -1551,6 +1576,7 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
             <div id="cpSeekIndR" class="cp-seek-ind right">+10 с</div>
           </div>
           <canvas id="cpDraw" class="cp-draw hidden"></canvas>
+          <div id="drawBar" class="draw-bar hidden" style="pointer-events:auto"></div>
           <div class="cp-float-actions">
             <button id="cpSkipBtn" class="cp-float-btn hidden" type="button" onclick="triggerActiveSkip()">Пропустить опенинг</button>
             <button id="cpNextBtn" class="cp-float-btn primary hidden" type="button" onclick="stepEpisode(1)">Следующая серия<svg class="ico ico-sm ico-fill" aria-hidden="true"><use href="#ico-play"/></svg></button>
@@ -1603,6 +1629,7 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
                     <button type="button" data-rate="2">2x</button>
                   </div>
                 </div>
+                <button id="cpDrawHide" class="cp-btn hidden" type="button" onclick="drawHide(!draw.hidden)"><svg class="ico" aria-hidden="true"><use href="#ico-pen-off"/></svg></button>
                 <button id="cpDrawBtn" class="cp-btn" type="button" title="Маркер (D)" aria-label="Маркер"><svg class="ico" aria-hidden="true"><use href="#ico-pen"/></svg></button>
                 <button id="cpPipBtn" class="cp-btn" type="button" title="Картинка в картинке" aria-label="Картинка в картинке"><svg class="ico" aria-hidden="true"><use href="#ico-pip"/></svg></button>
                 <button id="cpFsBtn" class="cp-btn" type="button" title="Полный экран (F)" aria-label="Полный экран"><svg class="ico" aria-hidden="true"><use href="#ico-fullscreen"/></svg></button>
@@ -1622,7 +1649,7 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
           <button class="small" onclick="openExternalPlayer()">VLC / mpv</button>
         </div>
         <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center">
-          <label class="toggle"><input type="checkbox" id="chkAutoSkip" onchange="savePrefs()"> Автопропуск опенинга</label>
+          <label class="toggle"><input type="checkbox" id="chkAutoSkip" onchange="autoSkipSet(this.checked)"> Автопропуск опенинга</label>
           <label class="toggle"><input type="checkbox" id="chkAutoNext" onchange="savePrefs()"> Автопереход</label>
           <button type="button" class="i-btn" onclick="toggleHelp(true)" title="Управление и клавиши" aria-label="Управление и клавиши">i</button>
         </div>
@@ -1871,8 +1898,23 @@ function loadPrefs(){
   state.routePref = localStorage.getItem('anime_route') || 'auto';
   document.getElementById('selRoute').value = state.routePref;
 }
+// Пропуск опенингов и эндингов: один - своя настройка, в комнате - одна на всех, своя вернётся после выхода
+function autoSkipSet(on){
+  document.getElementById('chkAutoSkip').checked = document.getElementById('setAutoSkip').checked = on;
+  if(state.room?.state){
+    roomLocalState({ skip: on, position: roomExpectedPosition() });
+    roomNote('skip', 'Ты', { skip: on });
+    roomSend('skip', { skip: on });
+  } else localStorage.setItem('anime_auto_skip', on ? '1' : '0');
+  updateSkipUI();
+}
+function autoSkipSync(){
+  const on = state.room ? state.room.state?.skip : localStorage.getItem('anime_auto_skip') !== '0', box = document.getElementById('chkAutoSkip');
+  if(typeof on !== 'boolean' || box.checked === on) return;
+  box.checked = document.getElementById('setAutoSkip').checked = on;
+  updateSkipUI();
+}
 function savePrefs(){
-  localStorage.setItem('anime_auto_skip', document.getElementById('chkAutoSkip').checked ? '1' : '0');
   localStorage.setItem('anime_auto_next', document.getElementById('chkAutoNext').checked ? '1' : '0');
   localStorage.setItem('anime_route', document.getElementById('selRoute').value);
   updateSkipUI();
@@ -1932,7 +1974,6 @@ function closeSettings(){ document.getElementById('settingsModal').classList.add
 function saveLocalSettings(){
   const val = id => document.getElementById(id);
   val('selRoute').value = state.routePref = val('setRoute').value;
-  val('chkAutoSkip').checked = val('setAutoSkip').checked;
   val('chkAutoNext').checked = val('setAutoNext').checked;
   localStorage.setItem('anime_preload', val('setPreload').checked ? '1' : '0');
   localStorage.setItem('anime_auto_quality', val('setAutoQuality').checked ? '1' : '0');
@@ -2014,7 +2055,13 @@ function pickRate(sel){
   setRate(state.anime, { remove: true });
 }
 // Оценка живёт на Shikimori; чего в списке нет, сервер запишет как просмотренное
-function pickScore(sel){ setRate(state.anime, { score: Number(sel.value) }); }
+const SCORE_WORDS = ['', 'Хуже некуда', 'Ужасно', 'Очень плохо', 'Плохо', 'Более-менее', 'Нормально', 'Хорошо', 'Отлично', 'Великолепно', 'Эпик вин!'];
+function pickScore(n){ setRate(state.anime, { score: n === Number(myRate(state.anime.id)?.my_score) ? 0 : n }); }
+function scoreHint(n){
+  const mine = Number(myRate(state.anime?.id)?.my_score) || 0, v = n || mine;
+  document.querySelectorAll('#scoreRow .star').forEach((b, i) => b.classList.toggle('on', i < v));
+  document.getElementById('scoreText').textContent = n && n === mine ? 'Нажми ещё раз, чтобы снять' : v ? `${v} - ${SCORE_WORDS[v]}` : 'Поставь оценку, она уйдёт на Shikimori';
+}
 function friendScores(id){
   const soc = state.social || cacheGet('social'), item = (soc?.items || []).find(it => String(it.id) === String(id));
   return (soc?.users || []).filter(u => !u.me && item?.rates?.[u.nick]?.score).map(u => [u.nick, item.rates[u.nick].score]);
@@ -3524,6 +3571,7 @@ function renderDetailHead(){
   const relBadge = getReleaseBadge(a);
   document.getElementById('detailHead').innerHTML = `
     <img class="detail-poster" src="${esc(a.poster)}" alt="">
+    <a class="shiki-link" href="https://shikimori.io/animes/${encodeURIComponent(a.id)}" target="_blank" rel="noopener" title="Открыть на Shikimori"><span>Shikimori</span>${icon('out', 'ico-sm')}</a>
     <div class="detail-meta">
       <h1>${esc(a.russian || a.name)}</h1>
       <div class="orig">${esc(a.name)}${a.year ? ' • ' + esc(a.year) : ''}${scoreTxt ? ' • ★ ' + esc(scoreTxt) : ''}</div>
@@ -3540,13 +3588,13 @@ function renderDetailHead(){
         ${state.me?.guest ? '' : `<select id="rateSel" title="Мой список на Shikimori" onchange="pickRate(this)">${RATE_OPTIONS.map(([v, t]) =>
           `<option value="${v}" ${v === (myRate(a.id)?.status || '') ? 'selected' : ''}>${t}</option>`).join('')}</select>`}
         <span id="queueBtns" class="q-btns"></span>
-        ${state.me?.guest ? '' : `<select id="scoreSel" title="Моя оценка на Shikimori" onchange="pickScore(this)"><option value="0">★ Оценить</option>${[10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map(n =>
-          `<option value="${n}" ${n === Number(myRate(a.id)?.my_score) ? 'selected' : ''}>★ ${n}</option>`).join('')}</select>`}
         ${plNames.length ? `<select onchange="addToPlaylistSelect(this)"><option value="">+ В плейлист...</option>${plNames.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select>` : ''}
       </div>
+      ${state.me?.guest ? '' : `<div class="score-row" id="scoreRow" onmouseleave="scoreHint(0)">${SCORE_WORDS.slice(1).map((w, i) => `<button type="button" class="star" title="${i + 1} - ${w}" aria-label="Оценка ${i + 1}" onmouseenter="scoreHint(${i + 1})" onclick="pickScore(${i + 1})">★</button>`).join('')}<span id="scoreText"></span></div>`}
     </div>`;
   renderQueueBtns();
   updateWatchBtn();
+  if(document.getElementById('scoreRow')) scoreHint(0);
 }
 
 // Кнопка запускает ту серию, которая уже стоит в плеере, и показывает, с какого места
@@ -5319,15 +5367,45 @@ async function saveProgress(forceWatched){
 // Рисунок каждого человека гаснет целиком через DRAW_HOLD после его последнего движения: слово не пропадает по букве,
 // пока его дописывают. Координаты - в 1/10000 кадра, а не окна: у зрителей разные экраны и чёрные полосы.
 const DRAW_HOLD = 4000, DRAW_FADE = 600;
-const DRAW_COLORS = ['#ff3b5c', '#35d6ff', '#ffd42e', '#5cf08a', '#ff8f3a', '#c58bff'];
+const DRAW_COLORS = ['#ff3b5c', '#35d6ff', '#ffd42e', '#5cf08a', '#ff8f3a', '#c58bff', '#ffffff', '#111111'];
 const drawEl = document.getElementById('cpDraw');
-// people: участник -> { color, at - последнее движение, lines: [{ sid, pts: [x,y,...], wait: пришло, но ещё не показано }] }
-const draw = { on: false, pointer: null, sid: 0, people: new Map(), raf: 0, dirty: false, out: [], sending: false, sentAt: 0, uiTimer: null };
+// people: участник -> { color, at - последнее движение, lines: [{ sid, color, pts: [x,y,...], wait: пришло, но ещё не показано }] }
+const draw = { on: false, pointer: null, sid: 0, people: new Map(), raf: 0, dirty: false, out: [], sending: false, sentAt: 0, uiTimer: null, hidden: false, dead: new Set() };
 
-// Цвет - по месту в списке участников: он у всех одинаковый
-function drawColor(id){
-  const i = (state.room?.members || []).findIndex(x => x.id === id);
-  return DRAW_COLORS[Math.max(0, i) % DRAW_COLORS.length];
+// Мой цвет - выбранный, а пока не выбран - по месту в списке участников, чтобы у всех были разные
+function drawMyColor(){
+  const own = localStorage.getItem('anime_draw_color');
+  return own !== null && DRAW_COLORS[own] ? Number(own) : Math.max(0, (state.room?.members || []).findIndex(x => x.id === roomMemberId())) % 6;
+}
+function drawBar(){
+  const bar = document.getElementById('drawBar'), my = drawMyColor();
+  bar.classList.toggle('hidden', !draw.on);
+  bar.innerHTML = DRAW_COLORS.map((c, i) => `<button type="button" class="${i === my ? 'on' : ''}" style="background:${c}" aria-label="Цвет ${i + 1}" onclick="localStorage.setItem('anime_draw_color', ${i});drawBar();drawCursor()"></button>`).join('')
+    + `<button type="button" class="wide" title="Стереть все рисунки у всех" onclick="drawClear(true)">${icon('trash', 'ico-sm')}Стереть</button>`;
+}
+// Все рисунки с экрана, свои и чужие. Дорисовка стёртых линий, которая ещё в пути, не показывается
+function drawClear(send=false){
+  for(const [id, man] of draw.people) man.lines.forEach(l => draw.dead.add(id + ':' + l.sid));
+  draw.people.clear();
+  draw.out = [];
+  if(draw.pointer !== null){ draw.sid = Date.now(); draw.last = null; }
+  draw.dirty = true;
+  draw.raf = draw.raf || requestAnimationFrame(drawTick);
+  if(send) drawSend(Date.now(), [], true);
+}
+// Рисунки прячутся только на моём экране
+function drawHide(on){
+  draw.hidden = on;
+  if(on) drawSet(false);
+  drawShow();
+  drawHideBtn();
+  toast(on ? 'Рисунки скрыты только у тебя' : 'Рисунки снова видны');
+}
+function drawHideBtn(){
+  const b = document.getElementById('cpDrawHide');
+  b.classList.toggle('hidden', !state.room && !draw.hidden);
+  b.classList.toggle('active', draw.hidden);
+  b.title = draw.hidden ? 'Показать рисунки' : 'Скрыть рисунки у себя';
 }
 function drawFrame(){
   const W = drawEl.clientWidth, H = drawEl.clientHeight;
@@ -5335,32 +5413,34 @@ function drawFrame(){
   const w = Math.min(W, H * k), h = w / k;
   return { x: (W - w) / 2, y: (H - h) / 2, w, h };
 }
-function drawShow(){ drawEl.classList.toggle('hidden', !draw.on && !draw.people.size); }
+function drawShow(){ drawEl.classList.toggle('hidden', draw.hidden || (!draw.on && !draw.people.size)); }
 function drawCursor(){
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><path d="M2 30l3-10L22 3l7 7L12 27z" fill="#fff" stroke="#000" stroke-width="1.5" stroke-linejoin="round"/><path d="M2 30l3-10 7 7z" fill="${drawColor(roomMemberId())}" stroke="#000" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><path d="M2 30l3-10L22 3l7 7L12 27z" fill="#fff" stroke="#000" stroke-width="1.5" stroke-linejoin="round"/><path d="M2 30l3-10 7 7z" fill="${DRAW_COLORS[drawMyColor()]}" stroke="#000" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
   drawEl.style.cursor = `url("data:image/svg+xml,${encodeURIComponent(svg)}") 2 30, crosshair`;
 }
 function drawSet(on){
   if(on && document.getElementById('cpOverlay').classList.contains('hidden')) return;  // плеер источника: своего кадра нет
   if(draw.on === on) return;
   draw.on = on;
-  if(on) drawCursor(); else drawEnd();
+  if(on){ draw.hidden = false; drawHideBtn(); drawCursor(); } else drawEnd();
+  drawBar();
   drawEl.classList.toggle('on', on);
   document.getElementById('cpDrawBtn').classList.toggle('active', on);
   drawShow();
   showControlsTemporarily();
 }
 
-function drawAdd(id, sid, pts, own=false){
+function drawAdd(id, sid, pts, color, own=false){
+  if(draw.dead.has(id + ':' + sid)) return;
   let man = draw.people.get(id);
   if(!man){
     if(!pts.length) return;  // рисунок уже погас, а маркер ещё держат на месте
-    draw.people.set(id, man = { color: drawColor(id), at: 0, lines: [] });
+    draw.people.set(id, man = { at: 0, lines: [] });
   }
   man.at = performance.now();
   if(pts.length){
     let line = man.lines.find(l => l.sid === sid);
-    if(!line){ man.lines.push(line = { sid, pts: [], wait: [] }); if(man.lines.length > 200) man.lines.shift(); }
+    if(!line){ man.lines.push(line = { sid, color: DRAW_COLORS[color] || DRAW_COLORS[0], pts: [], wait: [] }); if(man.lines.length > 200) man.lines.shift(); }
     (own ? line.pts : line.wait).push(...pts);
     if(line.pts.length > 4000) line.pts.splice(0, 1000);
   }
@@ -5401,10 +5481,11 @@ function drawTick(){
       const paths = man.lines.map(l => drawPath(l.pts, f));
       ctx.globalAlpha = man.alpha;
       // Тёмная кайма под цветом: линию видно и на светлом, и на тёмном кадре
-      [['rgba(0,0,0,.5)', size * 1.7], [man.color, size]].forEach(([color, width]) => {
-        ctx.strokeStyle = color; ctx.lineWidth = width;
-        paths.forEach(p => ctx.stroke(p));
-      });
+      [size * 1.7, size].forEach((width, top) => paths.forEach((p, i) => {
+        const dark = man.lines[i].color === '#111111';  // у чёрной линии кайма светлая
+        ctx.strokeStyle = top ? man.lines[i].color : dark ? 'rgba(255,255,255,.5)' : 'rgba(0,0,0,.5)'; ctx.lineWidth = width;
+        ctx.stroke(p);
+      }));
     }
   }
   if(draw.people.size) draw.raf = requestAnimationFrame(drawTick);
@@ -5420,12 +5501,12 @@ function drawPath(p, f){
 }
 
 // В комнату линия уходит пачками по ходу рисования, следующая - после ответа на прошлую: порядок точек не путается
-async function drawSend(sid, pts){
+async function drawSend(sid, pts, clear=false){
   if(!state.room) return;
   draw.sentAt = performance.now();
   const last = draw.out[draw.out.length - 1];
-  if(last && last.sid === sid && last.p.length + pts.length <= 400) last.p.push(...pts);
-  else draw.out.push({ sid, p: [...pts] });
+  if(last && last.sid === sid && !clear && last.p.length + pts.length <= 400) last.p.push(...pts);
+  else draw.out.push({ sid, p: [...pts], c: drawMyColor(), clear });
   if(draw.sending) return;
   draw.sending = true;
   try{
@@ -5454,7 +5535,7 @@ function drawMove(points){
     fresh.push(...p);
   });
   if(!fresh.length) return;
-  drawAdd(roomMemberId(), draw.sid, fresh, true);
+  drawAdd(roomMemberId(), draw.sid, fresh, drawMyColor(), true);
   drawSend(draw.sid, fresh);
 }
 function drawEnd(e){
@@ -5614,7 +5695,7 @@ async function roomRecreate(){
   const was = state.room;
   try{
     const room = await apiFetch('/room', { method: 'POST', body: JSON.stringify({ id: state.room.id, key: roomOwnerKey(),
-      member: roomMemberId(), name: roomName(), state: { ...roomPlaybackFields(), playing: !videoEl.paused } }) });
+      member: roomMemberId(), name: roomName(), state: { ...roomPlaybackFields(), playing: !videoEl.paused, skip: document.getElementById('chkAutoSkip').checked } }) });
     if(state.room !== was) return;  // за это время вышли
     joinRoom(room.id);
     toast('Комната восстановлена');
@@ -5661,7 +5742,7 @@ async function roomButton(){
   if(!state.anime){ toast('Сначала открой аниме'); return; }
   try{
     const room = await apiFetch('/room', { method: 'POST', body: JSON.stringify({ key: roomOwnerKey(),
-      member: roomMemberId(), name: roomName(), state: { ...roomPlaybackFields(), playing: !videoEl.paused } }) });
+      member: roomMemberId(), name: roomName(), state: { ...roomPlaybackFields(), playing: !videoEl.paused, skip: document.getElementById('chkAutoSkip').checked } }) });
     joinRoom(room.id);
     setTimeout(() => navigator.clipboard?.writeText(roomLink()).then(
       () => toast('Комната создана, ссылка скопирована - отправь друзьям'),
@@ -5698,6 +5779,8 @@ function leaveRoom(silent=false){
   roomStopRateFix(state.room.state?.rate || 1);
   state.room = null;
   state.roomForce = null;
+  autoSkipSync();
+  drawHideBtn();
   document.getElementById('roomBar').classList.add('hidden');
   document.getElementById('cpRoomBtn').classList.remove('on');
   if(!silent){
@@ -5762,7 +5845,11 @@ function roomLocalState(fields){
 function handleRoomMsg(m){
   if(!state.room) return;
   if(m.type === 'ping') return;
-  if(m.type === 'draw'){ drawAdd(m.from, m.sid, m.p); return; }
+  if(m.type === 'draw'){
+    if(m.clear){ drawClear(); roomNote('clear', (state.room.members || []).find(x => x.id === m.from)?.name || 'Кто-то', m); }
+    else drawAdd(m.from, m.sid, m.p, m.c);
+    return;
+  }
   roomTakeMeta(m);
   // Пульс участников: по нему ведущий видит, что у кого-то плеер завис (вкладка в фоне, внешний плеер)
   state.room.hb = state.room.hb || {};
@@ -6146,6 +6233,8 @@ function roomNote(type, who, m, was){
   if(type === 'pause' && !m.text && !nearEnd()){ ico = 'pause'; text = `${who}: пауза`; }
   else if(type === 'play' && !auto){ ico = 'play'; text = `${who}: пуск`; }
   else if(type === 'rate') text = `${who}: скорость ${m.rate}x`;
+  else if(type === 'skip') text = `${who}: пропуск опенингов ${m.skip ? 'включён' : 'выключен'}`;
+  else if(type === 'clear') text = `${who}: рисунки стёрты`;
   else if(type === 'seek') text = auto ? `Автопропуск до ${fmtTime(m.position)}` : `${who}: перемотка на ${fmtTime(m.position)}`;
   else if(type === 'episode'){
     if(String(m.anime_id) !== String(was?.anime_id)) text = `${who}: ${m.title || 'другое аниме'}`;
@@ -6166,6 +6255,8 @@ function roomBarToggle(){
 
 function renderRoomBar(note='', force=false){
   const bar = document.getElementById('roomBar');
+  autoSkipSync();
+  drawHideBtn();
   if(!state.room){ bar.classList.add('hidden'); return; }
   const me = roomMemberId();
   const members = state.room.members || [];

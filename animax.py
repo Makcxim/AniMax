@@ -2427,9 +2427,9 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
         # Опоздавшее событие от прошлой серии (play/pause/seek/tick/source с другим ep) не возвращает комнату назад
         other_ep = "ep" in event and str(event.get("ep")) != str(st.get("ep")) and kind not in ("episode",)
         fields = {"episode": ("anime_id", "title", "poster", "ep", "src", "voice", "position"),
-                  "source": ("src", "voice", "position"), "rate": ("rate",),
+                  "source": ("src", "voice", "position"), "rate": ("rate",), "skip": ("skip",),
                   "play": ("position",), "pause": ("position",), "seek": ("position",), "tick": ("position",)}.get(kind, ())
-        if (kind in ("play", "pause", "seek", "episode", "source", "rate", "tick") and is_member
+        if (kind in ("play", "pause", "seek", "episode", "source", "rate", "tick", "skip") and is_member
                 and not stale_tick and not other_ep and not reordered):
             for key in fields:
                 if key in event:
@@ -2461,7 +2461,7 @@ def room_event(rid: str, member: str, name: str, event: dict) -> dict:
     return out
 
 
-def room_draw(rid: str, member: str, sid: int, points: list) -> None:
+def room_draw(rid: str, member: str, sid: int, points: list, color, clear: bool) -> None:
     """Линия маркера: только пересылка остальным, состояние комнаты и файл комнат не трогает."""
     room = room_get(rid)
     if not room:
@@ -2470,7 +2470,7 @@ def room_draw(rid: str, member: str, sid: int, points: list) -> None:
         if member not in room["members"]:
             return
         for q in room["subs"]:
-            q.append({"type": "draw", "from": member, "sid": sid, "p": points})
+            q.append({"type": "draw", "from": member, "sid": sid, "p": points, "c": color, "clear": clear})
         room["cond"].notify_all()
 
 
@@ -3029,13 +3029,13 @@ class AnimeHandler(BaseHTTPRequestHandler):
         if rel.startswith("/api/room/") and rel.endswith("/event"):
             rid = rel.split("/")[3]
             if body.get("type") == "draw":
-                sid, pts = body.get("sid"), body.get("p")
-                if (type(sid) is not int or not 0 < sid < 2 ** 53 or not isinstance(pts, list) or len(pts) > 400
+                sid, pts, color = body.get("sid"), body.get("p"), body.get("c")
+                if ((color is not None and (type(color) is not int or not 0 <= color < 16)) or type(sid) is not int or not 0 < sid < 2 ** 53 or not isinstance(pts, list) or len(pts) > 400
                         or len(pts) % 2 or any(type(x) is not int or not -10000 <= x <= 20000 for x in pts)):
                     self._send_json({"error": "плохое событие"}, 400)
                     return
                 try:
-                    room_draw(rid, str(body.get("member") or "")[:40], sid, pts)
+                    room_draw(rid, str(body.get("member") or "")[:40], sid, pts, color, body.get("clear") is True)
                 except LookupError as e:
                     self._send_json({"error": str(e)}, 404)
                     return
@@ -3043,9 +3043,9 @@ class AnimeHandler(BaseHTTPRequestHandler):
                 return
             # Мусор не портит комнату: известный тип, участник, конечные числа в разумных пределах
             import math
-            kinds = {"play", "pause", "seek", "episode", "source", "rate", "tick", "hb", "buffer", "join", "leave"}
+            kinds = {"play", "pause", "seek", "episode", "source", "rate", "tick", "hb", "buffer", "join", "leave", "skip"}
             pos, rate = body.get("position", 0), body.get("rate", 1)
-            if (body.get("type") not in kinds or not str(body.get("member") or "").strip()
+            if (body.get("type") not in kinds or (body["type"] == "skip" and type(body.get("skip")) is not bool) or not str(body.get("member") or "").strip()
                     or not isinstance(pos, (int, float)) or not math.isfinite(pos) or not 0 <= pos <= 6 * 3600
                     or not isinstance(rate, (int, float)) or not math.isfinite(rate) or not 0.25 <= rate <= 4):
                 self._send_json({"error": "плохое событие"}, 400)

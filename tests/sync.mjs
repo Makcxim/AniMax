@@ -233,7 +233,7 @@ const reloads = (X) => X.ev('__inst.reload');
 const rate = (X) => X.ev('videoEl.playbackRate');
 const V = (info, checks) => { const bad = checks.filter((c) => !c[1]).map((c) => c[0]); return { pass: bad.length === 0, info: info + (bad.length ? ` | не так: ${bad.join('; ')}` : '') }; };
 const SKIP = (why) => ({ skip: true, info: why });
-const setSkips = (X, arr, auto) => X.ev(`state.skips=${JSON.stringify(arr)}; renderSkipMarkers(); document.getElementById('chkAutoSkip').checked=${!!auto}; 1`);
+const setSkips = (X, arr, auto) => X.ev(`state.skips=${JSON.stringify(arr)}; renderSkipMarkers(); if(document.getElementById('chkAutoSkip').checked!==${!!auto}) autoSkipSet(${!!auto}); 1`);
 const quietShift = (X, dt) => X.ev(`(()=>{ const t=videoEl.currentTime+(${dt}); state.roomQuietSeekTo=t; state.roomQuietSeekAt=Date.now(); videoEl.currentTime=t; return 1 })()`);
 async function tickers(parts, since) { const r = []; for (const X of parts) if (nk(await postlog(X, since), 'tick') > 0) r.push(X.name); return r; }
 
@@ -1217,6 +1217,27 @@ def(112, 'новый опенинг показывается один раз; "�
   const v = await A.ev(`state.extra={id:'52991',openings:[1],voices:[{title:'StudioBand',type:'voice',views:62000},{title:'AniLibria',type:'voice',views:249122}]}; sortVoices(['Abc','Studio Band','AniDUB','AniLibria.TV'].map(t=>({title:t,type:'voice',norm:normVoice(t)}))).map(v=>v.title+(v.views?' '+viewsText(v.views):'')).join()`); c.push([`озвучки: ${v}`, v === 'AniLibria.TV 249 тыс.,Studio Band 62 тыс.,AniDUB,Abc']);
   return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
 }, { t: 170000 });
+
+def(113, 'рисунки: цвет, стереть у всех, скрыть у себя; пропуск опенингов общий на комнату', async () => {
+  const sc = await scene(['B'], { A: { autoSkip: true }, B: { autoSkip: false } }); const { A, B } = sc; const c = [];
+  const box = (X) => X.ev(`document.getElementById('chkAutoSkip').checked`), note = (X) => X.ev(`document.querySelector('#roomBar .room-act')?.textContent||''`), who = async (X) => X.ev('roomName()');
+  c.push([`комната взяла настройку хозяина: ${await box(A)}/${await box(B)}`, await box(A) && await box(B)]);
+  await B.ev(`document.getElementById('chkAutoSkip').click(); 1`); await sleep(700); c.push([`B выключил: ${await box(A)}/${await box(B)}, у A "${await note(A)}", у B "${await note(B)}"`, !(await box(A)) && !(await box(B)) && (await note(A)).includes(`${await who(B)}: пропуск опенингов выключен`) && /Ты: пропуск/.test(await note(B))]);
+  await sleep(2500); c.push(['не возвращается', !(await box(A)) && !(await box(B))]);
+  await A.ev(`document.getElementById('chkAutoSkip').click(); 1`); await sleep(700); c.push(['A включил у обоих', await box(A) && await box(B)]);
+  const line = (X, k) => X.ev(`drawSet(true); draw.sid=Date.now()+${k}; draw.last=null; for(let i=0;i<20;i++) drawMove([[2000+i*200,3000+${k}*1000]]); 1`), cols = (X) => X.ev(`[...draw.people.values()].flatMap(m=>m.lines.filter(l=>l.pts.length).map(l=>l.color)).sort().join()`);
+  await A.ev(`drawSet(true); document.querySelectorAll('#drawBar button')[3].click(); 1`); await line(A, 1); await A.ev(`document.querySelectorAll('#drawBar button')[7].click(); 1`); await line(A, 2); await B.ev(`localStorage.setItem('anime_draw_color',6)`); await line(B, 3); await sleep(900);
+  const want = '#111111,#5cf08a,#ffffff', ca = await cols(A), cb = await cols(B); c.push([`цвета: A ${ca}, B ${cb}`, ca === want && cb === want]);
+  const px = (X) => X.ev(`(()=>{if(!drawEl.width||getComputedStyle(drawEl).display==='none')return 0;const d=drawEl.getContext('2d').getImageData(0,0,drawEl.width,drawEl.height).data;let n=0;for(let i=3;i<d.length;i+=4)if(d[i]>200)n++;return n})()`);
+  c.push(['видно у обоих', await px(A) > 50 && await px(B) > 50]);
+  await B.ev(`drawSet(false); document.getElementById('cpDrawHide').click(); 1`); await sleep(200); c.push(['B скрыл у себя, у A осталось', await px(B) === 0 && await px(A) > 50]);
+  await B.ev(`document.getElementById('cpDrawHide').click(); 1`); await line(A, 4); await line(B, 5); await sleep(700); c.push(['B вернул', await px(B) > 50]);
+  await B.ev(`document.querySelector('#drawBar .wide').click(); 1`); await sleep(500); c.push([`B стёр всё: ${await px(A)}/${await px(B)}, у A "${await note(A)}"`, await px(A) === 0 && await px(B) === 0 && (await note(A)).includes('рисунки стёрты')]);
+  await line(A, 6); await sleep(700); c.push(['после этого рисуется снова', await px(B) > 50]);
+  await A.ev('drawSet(false); 1'); await B.ev(`leaveRoom(); 1`); await sleep(400); c.push(['B вышел - своя настройка вернулась', !(await box(B)) && await box(A)]);
+  const d = await A.ev('!videoEl.paused'); c.push(['видео идёт', d]);
+  return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
+}, { t: 130000 });
 
 // ---------- запуск ----------
 async function runCase(c) {
