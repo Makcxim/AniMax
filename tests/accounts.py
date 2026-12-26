@@ -57,6 +57,14 @@ class Shikimori(BaseHTTPRequestHandler):
         CALLS.append((self.command, path))
         if FAIL["down"]:
             return self.out({"error": "down"}, 503)
+        if path == "/anime":  # YummyAnime
+            return self.out({"response": [{"anime_id": 7, "remote_ids": {"shikimori_id": int(q["shikimori_ids"])}}] if q["shikimori_ids"] != "1" else []})
+        if path == "/anime/7/videos":
+            return self.out({"response": [{"data": {"dubbing": d}, "views": v} for d, v in (("Озвучка AniDUB", 5), ("Озвучка AniLibria", 40), ("Озвучка AniLibria", 30), ("Субтитры Crunchyroll", 9), ("Субтитры", 3))]})
+        if parts[0] == "anime":  # MyAnimeList
+            page = "Opening Theme <script>(eps 99)</script> #1 A <span>(eps 1-12)</span> #2 B <span>(eps 13-24)</span> (ep 25) Ending Theme (eps 7-9)".encode()
+            self.send_response(200), self.send_header("Content-Length", str(len(page))), self.end_headers()
+            return self.wfile.write(page)
         if path == "/oauth/authorize":
             sep = "&" if "?" in q["redirect_uri"] else "?"
             return self.out(None, 302, {"Location": q["redirect_uri"] + sep + urllib.parse.urlencode({"code": FAIL.get("as", "A"), "state": q["state"]})})
@@ -124,6 +132,7 @@ spec = importlib.util.spec_from_file_location("srv", SRC)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 m.SHIKI_BASE = f"http://127.0.0.1:{FAKE}"
+m.YUMMY_BASE = m.MAL_BASE = m.SHIKI_BASE
 m.DEFAULT_NICK = "A"  # в копии сайта ник хозяина записан в самом файле
 m.SOCKS_PROXIES = {k: None for k in m.SOCKS_PROXIES}
 threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", FAKE), Shikimori).serve_forever, daemon=True).start()
@@ -514,6 +523,15 @@ time.sleep(0.6)
 ok("поправил очередь, где сам не смотришь, - свой Shikimori не тронут", rate("B", "52991") is None)
 call("POST", "/data/settings", B, {"shiki_sync": False})
 ok("отметки выключены - очередь на Shikimori не пишет", rate("B", "52991") is None)
+
+# --- популярность озвучек и новые опенинги
+x = call("GET", "/watch/extra?shikimori_id=52991", A)[1]
+ok("озвучки: просмотры сложены и по убыванию", [(v["title"], v["type"], v["views"]) for v in x["voices"]] == [("AniLibria", "voice", 70), ("Crunchyroll", "sub", 9), ("AniDUB", "voice", 5)])
+ok("новые опенинги: серии 1, 13, 25, эндинги и скрипты не считаются", x["openings"] == [1, 13, 25])
+FAIL["down"] = True
+ok("сайты лежат: пустой ответ, а не ошибка", call("GET", "/watch/extra?shikimori_id=5114", A)[:2] == (200, {"voices": [], "openings": [1]}) and call("GET", "/watch/extra?shikimori_id=52991", A)[1] == x)
+FAIL["down"] = False
+ok("и не запоминается", call("GET", "/watch/extra?shikimori_id=5114", A)[1]["voices"])
 
 # Одно соединение на много запросов, как у Caddy: отказ не должен портить следующий запрос, он может быть чужим
 def after_refusal(path, headers, body):

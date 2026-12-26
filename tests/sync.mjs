@@ -1202,6 +1202,22 @@ def(100, 'источник, раскладка, кнопки, Продолжит
   return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
 }, { t: 150000 });
 
+def(112, 'новый опенинг показывается один раз; "Продолжить" без досмотренного; порядок озвучек', async () => {
+  const c = [], OP = [{ type: 'op', start: 60, end: 150 }];
+  const A = await open('A', BASE, { autoSkip: true, skips: OP, media: `/source\\?src=/.test(u)?'&eps=16':''` }); await waitFor(A, `typeof openAnime==='function' && !!state.me && !!state.data && !!state.home`, 30000);
+  const go = async (ep, at = 57) => { await A.ev(`state.anime && String(state.anime.id)==='52991' ? playEpisode('${ep}') : openAnime('52991','${ep}'); 1`); await waitFor(A, `state.streamEp==='${ep}' && videoEl.readyState>=3`, 40000);
+    await A.ev(`state.extra={id:'52991',voices:[],openings:[1,13]}; state.userActAt=Date.now(); videoEl.currentTime=${at}; videoEl.play(); 1`); await sleep(6000);
+    return A.ev(`(videoEl.currentTime>=150?'пропущен':'идёт')+(document.getElementById('cpSkipBtn').classList.contains('hidden')?'':', кнопка')`); };
+  const want = async (n, ep, w, at) => { const g = await go(ep, at); c.push([`${n}: ${g}`, g === w]); };
+  await want('серия 1', 1, 'идёт, кнопка'); await A.ev(`document.getElementById('cpSkipBtn').click(); 1`); await sleep(700); c.push(['кнопка пропускает', Number(await A.ev('videoEl.currentTime')) >= 149]);
+  await want('серия 2', 2, 'пропущен'); await want('серия 13, второй опенинг', 13, 'идёт, кнопка'); await want('серия 14', 14, 'пропущен');
+  await A.ev(`localStorage.removeItem('anime_op_52991'); 1`); await want('серия 2, если в первой опенинга не было', 2, 'идёт, кнопка'); await want('серия 5, с середины', 5, 'пропущен');
+  const now = `Date.now()/1000`; await A.ev(`state.data.watched={}; state.shikiWatchedMap={'81':12,'82':5,'83':14}; state.shikiList={completed:[{id:'83',status:'completed',episodes_watched:14}]}; state.data.history={'81':{id:'81',title:'a',ep:'11',episodes:12,updated:${now}},'82':{id:'82',title:'b',ep:'3',episodes:12,updated:${now}},'83':{id:'83',title:'c',ep:'9',episodes:0,updated:${now}},'84':{id:'84',title:'d',ep:'12',time:300,episodes:12,updated:${now}}}; 1`);
+  const got = await A.ev(`JSON.stringify(continueItems().map(h=>h.id+':'+h.ep).sort())`); c.push([`"Продолжить": ${got}`, got === '["82:6","84:12"]']);
+  const v = await A.ev(`state.extra={id:'52991',openings:[1],voices:[{title:'StudioBand',type:'voice',views:62000},{title:'AniLibria',type:'voice',views:249122}]}; sortVoices(['Abc','Studio Band','AniDUB','AniLibria.TV'].map(t=>({title:t,type:'voice',norm:normVoice(t)}))).map(v=>v.title+(v.views?' '+viewsText(v.views):'')).join()`); c.push([`озвучки: ${v}`, v === 'AniLibria.TV 249 тыс.,Studio Band 62 тыс.,AniDUB,Abc']);
+  return V(c.map((x) => (x[1] ? '+ ' : '- ') + x[0]).join('; '), c);
+}, { t: 170000 });
+
 // ---------- запуск ----------
 async function runCase(c) {
   const run = { dead: false, live: [] };

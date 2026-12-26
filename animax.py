@@ -1068,6 +1068,50 @@ def aniskip(mal_id: str, ep: str, duration: str) -> list:
     return out
 
 
+# --- Популярность озвучек (просмотры на YummyAnime) и серии, где опенинг новый (MyAnimeList) ---
+
+YUMMY_BASE = "https://api.yani.tv"
+MAL_BASE = "https://myanimelist.net"
+
+
+def voice_views(shiki_id: str) -> list:
+    """Сколько раз смотрели каждую озвучку, по убыванию: [{"title", "type", "views"}]."""
+    found, _, _ = fetch_json(f"{YUMMY_BASE}/anime?shikimori_ids={shiki_id}", headers=SHIKI_UA)
+    out = {}
+    for a in found.get("response") or []:
+        if str((a.get("remote_ids") or {}).get("shikimori_id")) != str(shiki_id):
+            continue
+        rows, _, _ = fetch_json(f"{YUMMY_BASE}/anime/{int(a['anime_id'])}/videos", headers=SHIKI_UA)
+        for v in rows.get("response") or []:
+            kind, _, title = ((v.get("data") or {}).get("dubbing") or "").partition(" ")
+            if title.strip():
+                key = (title.strip(), "sub" if kind.lower().startswith("субтитр") else "voice")
+                out[key] = out.get(key, 0) + int(v.get("views") or 0)
+    return [{"title": t, "type": k, "views": n} for (t, k), n in sorted(out.items(), key=lambda x: -x[1])]
+
+
+def opening_starts(shiki_id: str) -> list:
+    """Серии, с которых начинается каждый новый опенинг. Номера аниме на Shikimori и MyAnimeList совпадают."""
+    page, _, _ = fetch_text(f"{MAL_BASE}/anime/{shiki_id}", headers=SHIKI_UA)
+    a = page.find("Opening Theme")
+    if a < 0:
+        return [1]
+    part = page[a:page.find("Ending Theme", a)]
+    return sorted({1, *(int(n) for n in re.findall(r"\(eps?\s*(\d+)", re.sub(r"<script.*?</script>", "", part, flags=re.S)))})
+
+
+def watch_extra(shiki_id: str) -> dict:
+    def get(name, ttl, fn, empty):
+        try:
+            return cached_feed(f"{name}:{shiki_id}", ttl, lambda: fn(shiki_id))["data"]
+        except Exception:
+            return empty  # сайт не ответил - без этих данных смотреть можно
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        voices = pool.submit(get, "voices", 3 * 86400, voice_views, [])
+        openings = pool.submit(get, "openings", 7 * 86400, opening_starts, [1])
+        return {"voices": voices.result(), "openings": openings.result()}
+
+
 # --- Единый слой источников: поиск тайтла в источнике по shikimori_id, озвучки, серии, потоки ---
 # Порядок источников - по успешности (data.json source_stats), его обновляет POST /api/watch/report.
 
@@ -2886,6 +2930,11 @@ class AnimeHandler(BaseHTTPRequestHandler):
             page = min(50, max(1, int(page))) if page.isdecimal() else 1
             key = f"catalog:{genres}:{status}:{kind}:{order}:{page}"
             self._send_json(cached_feed(key, 6 * 3600, lambda: catalog(genres, status, kind, order, page))["data"])
+            return
+
+        if rel == "/api/watch/extra":
+            aid = (qs.get("shikimori_id") or [""])[0]
+            self._send_json(watch_extra(aid) if aid.isdecimal() else {"voices": [], "openings": [1]})
             return
 
         if rel == "/api/watch/sources":

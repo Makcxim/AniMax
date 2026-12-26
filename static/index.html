@@ -1270,7 +1270,7 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
       <button type="button" class="primary small" onclick="closeSettings();document.getElementById('loginOverlay').classList.remove('hidden')">Войти</button></div>
 
     <div class="set-h">Просмотр</div>
-    <label class="set-row"><span>Пропускать опенинги и эндинги</span><input type="checkbox" id="setAutoSkip" onchange="saveLocalSettings()"></label>
+    <label class="set-row"><span>Пропускать опенинги и эндинги<small>Каждый новый опенинг один раз покажется</small></span><input type="checkbox" id="setAutoSkip" onchange="saveLocalSettings()"></label>
     <label class="set-row"><span>Включать следующую серию</span><input type="checkbox" id="setAutoNext" onchange="saveLocalSettings()"></label>
     <label class="set-row"><span>Предзагрузка следующей серии<small>Начало загрузится заранее, переход без ожидания. Около 10 МБ на серию</small></span><input type="checkbox" id="setPreload" onchange="saveLocalSettings()"></label>
     <label class="set-row"><span>Снижать качество, если интернет не успевает</span><input type="checkbox" id="setAutoQuality" onchange="saveLocalSettings()"></label>
@@ -2633,11 +2633,14 @@ function continueItems(){
   return Object.values(state.data.history)
     .map(h => {
       if(!isEpisodeWatched(h.id, h.ep)) return h;
-      if(h.episodes && Number(h.ep) >= h.episodes) return null;
+      // Дальше могли смотреть не здесь: предлагаем первую непросмотренную, а не просто следующую
+      let ep = Number(h.ep) + 1;
+      while(isEpisodeWatched(h.id, ep)) ep++;
+      if(Number.isNaN(ep) || (h.episodes && ep > h.episodes) || myRate(h.id)?.status === 'completed') return null;
       // Свежих данных нет - числу из истории верим 6 дней: онгоинги выходят раз в неделю
       const out = Math.max(h.aired || 0, aired.get(String(h.id)) || 0), old = !aired.get(String(h.id)) && Date.now() / 1000 - h.updated > 6 * 86400;
-      if(out && !old && Number(h.ep) >= out) return null;
-      return { ...h, ep: String(Number(h.ep) + 1), time: 0 };
+      if(out && !old && ep > out) return null;
+      return { ...h, ep: String(ep), time: 0 };
     }).filter(Boolean).sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 20);
 }
 async function removeFromContinue(id){
@@ -3234,7 +3237,10 @@ async function loadShikiList(force=false, silent=false){
     return;
   }
   const grid = document.getElementById('shikiGrid');
-  if(!state.shikiList) state.shikiList = cacheGet('list');
+  if(!state.shikiList){
+    state.shikiList = cacheGet('list');
+    Object.values(state.shikiList || {}).flat().forEach(it => { state.shikiWatchedMap[String(it.id)] = Number(it.episodes_watched || 0); });
+  }
   renderShikiTabs();
   if(state.shikiList) renderShikiGrid();
   else grid.innerHTML = Array(10).fill('<div class="skeleton skel-grid-card"></div>').join('');
@@ -3249,6 +3255,7 @@ async function loadShikiList(force=false, silent=false){
     });
     renderShikiTabs();
     renderShikiGrid();
+    if(state.tab === 'home' && state.home && state.homeSig !== homeSig()) renderHome();
     if(state.tab === 'detail' && state.anime){ renderDetailHead(); renderEpisodes(); }
   }catch(err){
     if(state.shikiList) return;
@@ -3623,6 +3630,7 @@ async function toggleCurrentWatched(){
 async function loadAllSources(animeId, startEp){
   // Свой счётчик: запуск серии меняет playToken, и ответы остальных источников раньше терялись
   const token = state.loadToken;
+  loadExtra(animeId);
   try{
     const meta = await apiFetch('/watch/sources?shikimori_id=' + encodeURIComponent(animeId));
     if(token !== state.loadToken) return;
@@ -3747,6 +3755,23 @@ function renderSourceStrip(){
 }
 
 // --- Searchable Voice Dropdown ---
+// Популярные сверху: просмотры на YummyAnime, без них - известные студии, потом по алфавиту
+const voiceKeyLoose = s => normVoice(String(s || '').replace(/\(.*$/, '').replace(/studio|project|студия|проект/gi, ' '));  // в скобках - имена актёров
+function sortVoices(list){
+  const extra = state.extra?.id === String(state.anime?.id) ? state.extra.voices : [], views = new Map(extra.map(v => [v.type + ':' + voiceKeyLoose(v.title), v.views]));
+  const known = v => { const i = DEFAULT_VOICES.findIndex(x => v.norm.includes(x)); return i < 0 ? 99 : i; };
+  list.forEach(v => { v.views = views.get(v.type + ':' + voiceKeyLoose(v.title)) || 0; });
+  return list.sort((a, b) => b.views - a.views || known(a) - known(b) || a.title.localeCompare(b.title, 'ru'));
+}
+function viewsText(n){ return n >= 1000 ? `${n >= 10000 ? Math.round(n / 1000) : (n / 1000).toFixed(1).replace('.0', '')} тыс.` : String(n); }
+async function loadExtra(id){
+  try{
+    const res = await apiFetch('/watch/extra?shikimori_id=' + encodeURIComponent(id));
+    if(String(state.anime?.id) !== String(id)) return;
+    state.extra = { id: String(id), voices: res.voices || [], openings: res.openings || [1] };
+    renderVoiceMenu();
+  }catch{}
+}
 function getAvailableVoices(){
   const list = [];
   if(state.sourcePref !== 'auto'){
@@ -3760,7 +3785,7 @@ function getAvailableVoices(){
         norm: normVoice(v.title)
       }));
     }
-    return list;
+    return sortVoices(list);
   }
   const map = new Map();
   state.sourceOrder.forEach(src => {
@@ -3778,7 +3803,7 @@ function getAvailableVoices(){
       }
     });
   });
-  return Array.from(map.values());
+  return sortVoices(Array.from(map.values()));
 }
 
 function toggleVoiceMenu(e){
@@ -3837,7 +3862,8 @@ function renderVoiceMenu(){
     arr.forEach(v => {
       const it = document.createElement('div');
       it.className = 'voice-dd-item' + (v.key === state.voiceKey ? ' active' : '');
-      it.innerHTML = `<span>${esc(v.title)}</span>${v.episodes ? `<span class="v-ep">${v.episodes} сер.</span>` : ''}`;
+      it.innerHTML = `<span>${esc(v.title)}</span><span class="v-ep">${[v.views && viewsText(v.views), v.episodes && `${v.episodes} сер.`].filter(Boolean).join(' · ')}</span>`;
+      if(v.views) it.title = `Просмотров на YummyAnime: ${v.views.toLocaleString('ru')}`;
       it.onclick = () => selectVoice(v.key, v.title);
       listEl.appendChild(it);
     });
@@ -4221,7 +4247,7 @@ async function preloadNext(){
     // Список качеств или куски одного большого файла - не наш случай: скачался бы весь файл
     if(lines.some(x => /^#EXT-X-(STREAM-INF|BYTERANGE)/.test(x))) return;
     // Начало серии, а с автопропуском - сразу место после опенинга
-    const op = document.getElementById('chkAutoSkip').checked && (res.skips || []).find(s => s.type === 'op' && Number(s.start) <= 3);
+    const op = document.getElementById('chkAutoSkip').checked && !openingNew(next) && (res.skips || []).find(s => s.type === 'op' && Number(s.start) <= 3);
     const from = op ? Number(op.end) : 0;
     let t = 0, len = 0;
     for(const line of lines){
@@ -4509,12 +4535,24 @@ window.addEventListener('online', () => {
   if(state.reconnectTimer){ clearTimeout(state.reconnectTimer); state.reconnectTimer = null; state.reconnectTry = 0; reconnectStream(state.playToken); }
 });
 
+// Новый опенинг автопропуск не трогает: один раз его показываем, дальше пропускаем как обычно. Серия, с которой он идёт, - с
+// MyAnimeList. В самой первой опенинга часто нет, тогда показываем в одной из двух следующих
+function openingNew(ep, mark=false){
+  const id = String(state.anime?.id), n = Number(ep), starts = state.extra?.id === id ? state.extra.openings : [1];
+  const first = Math.max(...starts.filter(x => x <= n), 0), key = 'anime_op_' + id;
+  if(!first) return false;
+  let seen = {};
+  try{ seen = JSON.parse(localStorage.getItem(key) || '{}'); }catch{}
+  const show = n === first || (n <= first + 2 && (!seen[first] || seen[first] === n));
+  if(show && mark && !seen[first]) localStorage.setItem(key, JSON.stringify({ ...seen, [first]: n }));
+  return show;
+}
 function skipStartPosition(){
   const p = state.pendingSeek || 0;
   if(state.room && typeof roomDecides === 'function' && !roomDecides()) return p;
   if(!document.getElementById('chkAutoSkip')?.checked) return p;
   const op = (state.skips || []).find(s => s.type === 'op' && Number(s.start) <= p + 3 && Number(s.end) > p);
-  if(!op) return p;
+  if(!op || openingNew(state.curEp)) return p;
   state.autoSkippedKeys.add(`${state.curEp}_${op.type}_${op.start}`);
   state.pendingSeek = Number(op.end);
   toast('Опенинг пропущен');
@@ -4554,9 +4592,10 @@ videoEl.addEventListener('timeupdate', () => {
   const t = videoEl.currentTime;
   const found = state.skips.find(s => t >= s.start && t < s.end - 1);
   state.activeSkip = found || null;
-  updateSkipUI();
+  const keep = found?.type === 'op' && openingNew(state.curEp, !videoEl.paused);
+  updateSkipUI(keep);
 
-  if(found && document.getElementById('chkAutoSkip').checked && (!state.room || roomDecides())){
+  if(found && !keep && document.getElementById('chkAutoSkip').checked && (!state.room || roomDecides())){
     const key = `${state.curEp}_${found.type}_${found.start}`;
     if(!state.autoSkippedKeys.has(key)){
       state.autoSkippedKeys.add(key);
@@ -4639,13 +4678,13 @@ function applySavedVolume(){
 
 videoEl.addEventListener('ended', finishEpisode);
 
-function updateSkipUI(){
+function updateSkipUI(keep = state.activeSkip?.type === 'op' && openingNew(state.curEp)){
   const btn = document.getElementById('skipBtn');
   if(btn) btn.classList.add('hidden');
   const cpBtn = document.getElementById('cpSkipBtn');
   if(!cpBtn) return;
   const autoSkip = document.getElementById('chkAutoSkip')?.checked;
-  if(state.activeSkip && !autoSkip){
+  if(state.activeSkip && (!autoSkip || keep)){
     cpBtn.textContent = state.activeSkip.type === 'ed' ? 'Пропустить эндинг' : 'Пропустить опенинг';
     cpBtn.classList.remove('hidden');
   } else {
@@ -5158,7 +5197,7 @@ function updateTimelineHover(clientX){
       [['Озвучка', voices.filter(v => v.type !== 'sub')], ['Субтитры', voices.filter(v => v.type === 'sub')]].forEach(([name, arr]) => {
         if(!arr.length) return;
         const g = document.createElement('div'); g.className = 'cp-menu-group'; g.textContent = name; m.appendChild(g);
-        arr.forEach(v => m.appendChild(item(v.title, v.key === state.voiceKey, () => selectVoice(v.key, v.title))));
+        arr.forEach(v => m.appendChild(item(v.title + (v.views ? ` · ${viewsText(v.views)}` : ''), v.key === state.voiceKey, () => selectVoice(v.key, v.title))));
       });
     },
     cpQualMenu: m => {
