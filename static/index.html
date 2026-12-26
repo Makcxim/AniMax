@@ -5608,8 +5608,8 @@ async function boot(){
     if(!state.data.settings) state.data.settings = {};
     if(!state.data.settings.shikimori_nick && !state.me.guest) state.data.settings.shikimori_nick = DEFAULT_NICK;
     shikiReturnNote();
-    handleHashChange();
     loadShikiList(false);  // первым: по сохранённому списку главная сразу знает, что досмотрено
+    handleHashChange();
     loadHome();
     loadQueue();
   }catch(err){
