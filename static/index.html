@@ -1486,7 +1486,7 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
     <div class="toolbar" id="socialTools"><select id="socialKind" onchange="setSocialFilter(this.value)">
         <option value="both_planned">Хотим вместе</option><option value="my_planned">Хочу я</option><option value="any_planned">Хочет хоть кто-то</option>
         <option value="friend_done_i_want">Друг посмотрел, я хочу</option><option value="i_done_friend_wants">Я посмотрел, друг хочет</option>
-        <option value="only_me">Есть только у меня</option><option value="only_friend">Есть только у друзей</option><option value="both_completed">Посмотрели вместе</option></select>
+        <option value="only_me">Есть только у меня</option><option value="only_friend">Есть только у друзей</option><option value="both_completed">Посмотрели вместе</option><option value="youtube">YouTube: новое в подписках</option></select>
       <input id="socialSearch" type="search" placeholder="Поиск по спискам всех..." oninput="renderSocial()">
       <select id="socialStatus" onchange="renderSocial()"><option value="">Любой статус</option><option value="-completed">Кроме просмотренного</option>
         <option value="planned">Запланировано</option><option value="watching">Смотрю</option><option value="completed">Просмотрено</option><option value="on_hold">Отложено</option><option value="dropped">Брошено</option></select>
@@ -2085,7 +2085,7 @@ function renderYtConnect(){
 async function ytConnect(){
   if(!state.me?.yt?.channel){ location.href = API + '/youtube/connect'; return; }
   if(!confirm('Отключить YouTube? Его подписки пропадут из "Кино".')) return;
-  try{ await apiFetch('/youtube/disconnect', { method: 'POST', body: '{}' }); state.me.yt.channel = ''; renderYtConnect(); state.ytFeed = null; }catch(err){ toast(err.message); }
+  try{ await apiFetch('/youtube/disconnect', { method: 'POST', body: '{}' }); state.me.yt.channel = ''; renderYtConnect(); state.ytFeed = null; state.ytFeedAt = 0; }catch(err){ toast(err.message); }
 }
 async function saveYtApp(){
   const id = document.getElementById('setYtId').value.trim(), secret = document.getElementById('setYtSecret').value.trim();
@@ -3069,6 +3069,12 @@ function renderSocial(){
   document.getElementById('socialWho').classList.toggle('hidden', queue);
   grid.classList.remove('q-all');
   if(queue){ renderQueue(); return; }
+  // YouTube: подписки, а не списки Shikimori - поиск, жанры и статус к нему не относятся
+  const yt = state.socialFilter === 'youtube';
+  ['socialSearch', 'socialWho'].forEach(id => document.getElementById(id).classList.toggle('hidden', yt));
+  document.querySelector('#socialTools [data-genre="social"]')?.classList.toggle('hidden', yt);
+  document.getElementById('socialParticipantsPanel').classList.toggle('hidden', yt);
+  if(yt){ document.getElementById('socialTools').classList.remove('hidden'); document.getElementById('socialStatus').classList.add('hidden'); loadYtFeed(grid, true); return; }
   const min = soc?.at ? Math.round((Date.now() / 1000 - soc.at) / 60) : 0;
   document.getElementById('socialAt').textContent = soc?.at ? (min < 1 ? 'обновлено только что' : `обновлено ${min < 60 ? min + ' мин' : Math.round(min / 60) + ' ч'} назад`) : '';
 
@@ -3432,16 +3438,19 @@ async function loadKino(reset){
 }
 
 // Раздел YouTube без запроса: новое в подписках у всех, кто подключил YouTube, у каждого видео - у кого оно в подписках
-async function loadYtFeed(grid){
-  const y = state.me?.yt || {}, seq = state.kinoSeq;
-  const hint = 'Напиши сверху, что ищешь, или вставь ссылку на ролик.';
+// grouped - во "Вместе": сначала то, что в подписках у нескольких, потом у кого-то одного
+async function loadYtFeed(grid, grouped=false){
+  const y = state.me?.yt || {}, seqKey = grouped ? 'socialYtSeq' : 'kinoSeq', seq = grouped ? (state.socialYtSeq = (state.socialYtSeq || 0) + 1) : state.kinoSeq;
+  const hint = grouped ? 'В очередь - кнопкой "+" на карточке.' : 'Напиши сверху, что ищешь, или вставь ссылку на ролик.';
   const connect = y.channel ? '' : y.ready ? `<button type="button" class="primary small" onclick="ytConnect()">Подключить мой YouTube</button>`
     : state.me?.owner ? `<button type="button" class="small" onclick="openSettings()">Включить в настройках</button>` : '';
-  grid.innerHTML = Array(8).fill('<div class="skeleton skel-grid-card"></div>').join('');
+  // Свежая (до 5 минут) лента рисуется сразу: "Вместе" перерисовывается часто
+  const recent = state.ytFeed && Date.now() - state.ytFeedAt < 300000;
+  if(!recent) grid.innerHTML = Array(8).fill('<div class="skeleton skel-grid-card"></div>').join('');
   try{
-    const res = await apiFetch('/youtube/feed');
-    if(seq !== state.kinoSeq) return;
-    state.ytFeed = res;
+    const res = recent ? state.ytFeed : await apiFetch('/youtube/feed');
+    if(seq !== state[seqKey]) return;
+    if(!recent){ state.ytFeed = res; state.ytFeedAt = Date.now(); }
     const items = res.items || [];
     grid.innerHTML = '';
     if(!items.length){
@@ -3453,10 +3462,16 @@ async function loadYtFeed(grid){
     head.className = 'q-sum'; head.style.gridColumn = '1/-1';
     head.innerHTML = `Новое в подписках: ${esc(res.people.join(', '))}. ${esc(hint)} ${connect}` + (res.errors?.length ? ` <span style="color:var(--muted)">${esc(res.errors.join('; '))}</span>` : '');
     grid.appendChild(head);
-    const me = state.me?.login;
-    items.forEach(it => grid.appendChild(makeCard(it, { socialLines: res.people.length > 1 ? [{ nick: 'В подписках', text: it.who.map(n => n === me ? 'ты' : n).join(', '), status: 'watching' }] : [] })));
+    const me = state.me?.login, card = it => makeCard(it, { socialLines: res.people.length > 1 ? [{ nick: 'В подписках', text: it.who.map(n => n === me ? 'ты' : n).join(', '), status: 'watching' }] : [] });
+    if(!grouped){ items.forEach(it => grid.appendChild(card(it))); return; }
+    [['Общие подписки: у двоих и больше', items.filter(it => it.who.length > 1)], ['У кого-то одного', items.filter(it => it.who.length < 2)]].forEach(([title, list]) => {
+      if(!list.length) return;
+      const h = document.createElement('h3'); h.className = 'q-head'; h.style.gridColumn = '1/-1'; h.textContent = `${title} (${list.length})`;
+      grid.appendChild(h);
+      list.forEach(it => grid.appendChild(card(it)));
+    });
   }catch(err){
-    if(seq === state.kinoSeq) grid.innerHTML = emptyStateHtml('⚠', 'Подписки не загрузились', err.message) + connect;
+    if(seq === state[seqKey]) grid.innerHTML = emptyStateHtml('⚠', 'Подписки не загрузились', err.message) + connect;
   }
 }
 
