@@ -20,6 +20,7 @@ import threading
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait as futures_wait
 from datetime import datetime
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -2674,6 +2675,260 @@ def _push_all() -> None:
                     write_private(SHIKI_AUTH_FILE, db)
 
 
+# --- Аккаунт YouTube: вход каждого через Google, новые видео подписок - в "Кино" и в очереди ---
+# youtube.json: {"client": {"id", "secret"}, "tokens": {пользователь: {access, refresh, expires, channel, broken}}}
+# Подписки - YouTube Data API (scope youtube.readonly, 1 единица квоты на 50 подписок), новые видео каналов - открытые RSS
+# без квоты. "Смотреть позже" Google через API не отдаёт с 2016 года. Приложение в Google Cloud держать "In production":
+# в режиме "Testing" вход слетает через 7 дней.
+
+YT_AUTH_FILE = os.path.join(os.path.dirname(DATA_FILE), "youtube.json")
+YT_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
+_yt_auth_lock = threading.RLock()
+_yt_token_lock = threading.Lock()
+_yt_ver = [0]  # растёт при подключении и отключении: начатая до этого сборка ленты собирается заново
+
+
+def yt_auth() -> dict:
+    with _yt_auth_lock:
+        try:
+            with open(YT_AUTH_FILE, encoding="utf-8") as f:
+                db = json.load(f)
+        except FileNotFoundError:
+            db = {}
+        for key in ("client", "tokens"):
+            db.setdefault(key, {})
+        return db
+
+
+def google_send(method: str, url: str, token: str = "", **kw):
+    """Запрос к Google теми же выходами по очереди, что и остальные."""
+    domain = urllib.parse.urlsplit(url).hostname
+    headers = {"Authorization": "Bearer " + token} if token else {}
+    last_err = None
+    for via in get_route_order_for_domain(domain):
+        sp = SOCKS_PROXIES[via]
+        proxy = {"https": f"socks5h://{sp[0]}:{sp[1]}"} if sp else None
+        try:
+            r = _requests.request(method, url, headers=headers, proxies=proxy, timeout=20, **kw)
+        except _requests.RequestException as e:
+            last_err = e
+            continue
+        if r.status_code >= 500:
+            last_err = ConnectionError(f"Google ответил {r.status_code}")
+            continue
+        remember_route_for_domain(domain, via)
+        return r
+    raise ConnectionError("Google сейчас не отвечает") from last_err
+
+
+def yt_connect(user: str, code: str, redirect_uri: str) -> str:
+    """Обмен кода на токен после согласия в Google. Возвращает название канала."""
+    client = yt_auth()["client"]
+    r = google_send("POST", "https://oauth2.googleapis.com/token", data={
+        "grant_type": "authorization_code", "client_id": client.get("id"), "client_secret": client.get("secret"),
+        "code": code, "redirect_uri": redirect_uri})
+    if r.status_code != 200:
+        raise PermissionError("Google не принял вход: проверь Client ID, Secret и Redirect URI в Google Cloud")
+    d = r.json()
+    if not d.get("refresh_token"):
+        raise PermissionError("Google не дал постоянный доступ: удали AniMax в myaccount.google.com/permissions и подключи заново")
+    tok = {"access": d["access_token"], "refresh": d["refresh_token"], "expires": time.time() + int(d.get("expires_in") or 3600)}
+    r = google_send("GET", "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", tok["access"])
+    if r.status_code != 200:
+        raise PermissionError(f"YouTube не пустил ({r.status_code}): включи YouTube Data API v3 в проекте Google Cloud")
+    item = (r.json().get("items") or [{}])[0]  # у аккаунта без своего канала список пустой, подписки при этом есть
+    title = (item.get("snippet") or {}).get("title") or "YouTube"
+    with _yt_auth_lock:
+        db = yt_auth()
+        db["tokens"][user] = {**tok, "channel": title}
+        write_private(YT_AUTH_FILE, db)
+        _yt_ver[0] += 1
+    _media_cache.pop("ytsubs:" + user, None)
+    return title
+
+
+def yt_disconnect(user: str) -> None:
+    with _yt_auth_lock:
+        db = yt_auth()
+        t = db["tokens"].pop(user, None)
+        write_private(YT_AUTH_FILE, db)
+        _yt_ver[0] += 1
+    _media_cache.pop("ytsubs:" + user, None)
+    if t and t.get("refresh"):
+        # Доступ отзывается и в самом Google, а не только забывается здесь
+        def revoke():
+            google_send("POST", "https://oauth2.googleapis.com/revoke", data={"token": t["refresh"]})
+        threading.Thread(target=lambda: _try(revoke), daemon=True).start()
+
+
+def yt_token(user: str) -> str:
+    def current():
+        t = yt_auth()["tokens"].get(user)
+        if not t or t.get("broken"):
+            raise PermissionError("Подключи YouTube в настройках")
+        return t
+    t = current()
+    if t["expires"] > time.time() + 60:
+        return t["access"]
+    with _yt_token_lock:
+        t = current()
+        if t["expires"] > time.time() + 60:
+            return t["access"]
+        client, was = yt_auth()["client"], t["refresh"]
+        r = google_send("POST", "https://oauth2.googleapis.com/token", data={
+            "grant_type": "refresh_token", "client_id": client.get("id"), "client_secret": client.get("secret"), "refresh_token": t["refresh"]})
+        if r.status_code == 200:
+            d = r.json()
+            t.update(access=d["access_token"], expires=time.time() + int(d.get("expires_in") or 3600))
+        elif r.status_code in (400, 401) and _json_or({}, r).get("error") == "invalid_grant":
+            t["broken"] = True  # отозван или истёк сам вход; неверный Client Secret хозяина - не повод выкидывать всех
+        else:
+            raise ConnectionError(f"Google не обновил вход ({r.status_code}): проверь Client ID и Secret в настройках")
+        with _yt_auth_lock:
+            db = yt_auth()
+            if (db["tokens"].get(user) or {}).get("refresh") != was:
+                return current()["access"]  # пока ждали ответ, аккаунт подключили заново
+            db["tokens"][user] = t
+            write_private(YT_AUTH_FILE, db)
+        if t.get("broken"):
+            raise PermissionError("Вход в YouTube устарел, подключи его заново в настройках")
+        return t["access"]
+
+
+def _json_or(default, r):
+    try:
+        return r.json()
+    except ValueError:
+        return default
+
+
+def yt_subscriptions(user: str) -> list:
+    """Каналы, на которые подписан: [{id, title}]. Держим 6 часов."""
+    def get():
+        out, page = [], ""
+        for _ in range(100):  # до 5000 подписок - предел самого YouTube
+            was = (yt_auth()["tokens"].get(user) or {}).get("refresh")
+            r = google_send("GET", "https://www.googleapis.com/youtube/v3/subscriptions?" + urllib.parse.urlencode(
+                {"part": "snippet", "mine": "true", "maxResults": 50, "order": "relevance", **({"pageToken": page} if page else {})}), yt_token(user))
+            if r.status_code == 401:
+                with _yt_auth_lock:
+                    db = yt_auth()
+                    # Пока шёл запрос, могли подключиться заново: новый вход старым отказом не ломаем
+                    if user in db["tokens"] and db["tokens"][user].get("refresh") == was:
+                        db["tokens"][user]["broken"] = True
+                        write_private(YT_AUTH_FILE, db)
+                raise PermissionError("YouTube отозвал доступ, подключи его заново в настройках")
+            if r.status_code != 200:
+                raise ConnectionError(f"YouTube не отдал подписки ({r.status_code})")
+            d = r.json()
+            out += [{"id": s["snippet"]["resourceId"]["channelId"], "title": s["snippet"].get("title") or ""}
+                    for s in d.get("items") or [] if (s.get("snippet") or {}).get("resourceId", {}).get("channelId")]
+            page = d.get("nextPageToken")
+            if not page:
+                break
+        return out
+    return _cached("ytsubs:" + user, 6 * 3600, get)
+
+
+def yt_channel_feed(channel: str) -> list:
+    """Последние 15 видео канала из открытого RSS, без Shorts (у них ссылка /shorts/)."""
+    def get():
+        # RSS YouTube часто отвечает 503 через раз (замер 27.12: 3 из 6 запросов) - три попытки: напрямую, через НЛ, снова напрямую.
+        # Выход через ПК не берём: выключенный ПК - 10 с ожидания на каждый канал. Канала нет (404) - пусто, без повторов
+        for attempt, via in enumerate(("ge", "nl", "ge")):
+            try:
+                text, _, _ = fetch_text("https://www.youtube.com/feeds/videos.xml?channel_id=" + urllib.parse.quote(channel), headers=BROWSER_UA,
+                                        via=via if via in SOCKS_PROXIES else None, timeout=8)
+                break
+            except ConnectionError as e:
+                if "HTTP 404" in str(e):
+                    return []
+                if attempt == 2:
+                    raise
+                time.sleep(0.5)
+        out = []
+        for e in re.findall(r"<entry>(.*?)</entry>", text, re.S):
+            vid = re.search(r"<yt:videoId>([\w-]{11})</yt:videoId>", e)
+            link = re.search(r'<link rel="alternate" href="([^"]+)"', e)
+            if not vid or (link and "/shorts/" in link.group(1)):
+                continue
+            title = re.search(r"<title>(.*?)</title>", e, re.S)
+            author = re.search(r"<author>\s*<name>(.*?)</name>", e, re.S)
+            pub = re.search(r"<published>([^<]+)</published>", e)
+            out.append({"id": vid.group(1), "title": html.unescape(title.group(1)) if title else "",
+                        "channel": html.unescape(author.group(1)) if author else "", "published": _iso_ts(pub.group(1)) if pub else 0})
+        return out
+    return _cached("ytrss:" + channel, 1800, get)
+
+
+def _ago(ts: float) -> str:
+    d = max(0, time.time() - ts)
+    return f"{int(d // 3600)} ч назад" if d < 86400 else f"{int(d // 86400)} дн. назад"
+
+
+def yt_feed_reset() -> None:
+    """Подключили или отключили аккаунт - лента собирается заново, а не отдаётся старая из памяти или с диска.
+    Сборку, начатую раньше, `yt_feed` сам повторит: он сверяет `_yt_ver`."""
+    _feeds.pop("ytfeed", None)
+    try:
+        os.unlink(_feed_path("ytfeed"))
+    except OSError:
+        pass
+
+
+def _rss_safe(channel: str):
+    """RSS канала или None. Не ответил - 2 минуты не спрашиваем снова: лента со 100+ подписками не ждёт каждый раз."""
+    if _media_cache.get("ytrss_fail:" + channel, (0, 0))[1] > time.time():
+        return None
+    try:
+        return yt_channel_feed(channel)
+    except Exception:
+        _media_cache["ytrss_fail:" + channel] = (None, time.time() + 120)
+        return None
+
+
+def yt_feed() -> dict:
+    for _ in range(3):
+        ver = _yt_ver[0]
+        out = _yt_feed_build()
+        if ver == _yt_ver[0]:
+            return out
+    return out
+
+
+def _yt_feed_build() -> dict:
+    """Новое в подписках у всех, кто подключил YouTube: у каждого видео - у кого оно в подписках. За 3 недели, до 120 штук.
+    Не ответило больше половины каналов - ошибка: остаётся прежняя лента, а не пустая. На всё - не дольше 40 с."""
+    db = yt_auth()
+    users = [u for u, t in db["tokens"].items() if not t.get("broken")]
+    subs, errors = {}, []
+    for u in users:
+        try:
+            subs[u] = yt_subscriptions(u)
+        except Exception as e:
+            errors.append(f"{user_nick(u)}: {str(e)[:120]}")
+    channels = list({c["id"] for cs in subs.values() for c in cs})
+    pool = ThreadPoolExecutor(max_workers=8)
+    jobs = {pool.submit(_rss_safe, c): c for c in channels}
+    done, _ = futures_wait(jobs, timeout=40)
+    pool.shutdown(wait=False, cancel_futures=True)
+    feeds = {jobs[f]: f.result() for f in done if f.result() is not None}
+    if channels and len(feeds) * 2 < len(channels):
+        raise ConnectionError(f"YouTube ответил только по {len(feeds)} каналам из {len(channels)}")
+    items, since = {}, time.time() - 21 * 86400
+    for u, cs in subs.items():
+        for c in cs:
+            for v in feeds.get(c["id"]) or []:
+                if v["published"] < since:
+                    continue
+                it = items.setdefault(v["id"], {**yt_card({"id": v["id"], "title": v["title"], "channel": v["channel"]}),
+                                                "sub": f"{v['channel']} · {_ago(v['published'])}", "published": v["published"], "who": []})
+                if user_nick(u) not in it["who"]:
+                    it["who"].append(user_nick(u))
+    out = sorted(items.values(), key=lambda x: -x["published"])[:120]
+    return {"items": out, "people": [user_nick(u) for u in users], "errors": errors}
+
+
 # --- Очереди: что смотрим, что дальше, кто за ---
 # queue.json: {"lists": {id: {"id", "name", "people": [ники], "by", "at", "items": {id аниме: карточка + "by" (кто предложил), "at",
 # "votes": {ник: 1 или -1}, "state": из QUEUE_STATES, "ep": сколько серий досмотрено вместе}}}}}
@@ -3370,6 +3625,33 @@ class AnimeHandler(BaseHTTPRequestHandler):
             note = str(e)[:200]
         self._redirect(f"{PREFIX}/?shiki=" + urllib.parse.quote(note))
 
+    def _yt_oauth(self, rel: str, qs: dict) -> None:
+        """Подключение YouTube: как у Shikimori - в Google за согласием и обратно с кодом."""
+        user = self._user()
+        redirect = self._shiki_redirect_uri().replace("/api/shikimori/", "/api/youtube/")
+
+        def sign(at):
+            return hmac.new(SECRET_KEY, f"yt:{user}:{at}".encode("utf-8"), hashlib.sha256).hexdigest()
+        if rel == "/api/youtube/connect":
+            at = int(time.time())
+            # offline и consent - чтобы Google каждый раз давал refresh_token, без него вход живёт час
+            self._redirect("https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode({
+                "client_id": yt_auth()["client"].get("id") or "", "redirect_uri": redirect, "response_type": "code", "scope": YT_SCOPE,
+                "access_type": "offline", "prompt": "consent", "include_granted_scopes": "true", "state": f"{at}.{sign(at)}"}))
+            return
+        at, _, sig = (qs.get("state") or [""])[0].partition(".")
+        try:
+            if not at.isdecimal() or time.time() - int(at) > 900 or not hmac.compare_digest(sig, sign(at)):
+                raise PermissionError("Вход устарел, нажми \"Подключить\" ещё раз")
+            if not (qs.get("code") or [""])[0]:
+                raise PermissionError("Доступ к YouTube не дан")
+            yt_connect(user, qs["code"][0], redirect)
+            yt_feed_reset()
+            note = "ok"
+        except Exception as e:
+            note = str(e)[:200]
+        self._redirect(f"{PREFIX}/?yt=" + urllib.parse.quote(note) + "#kino")
+
     def _strip_prefix(self, path: str) -> str:
         if path == PREFIX:
             return "/"
@@ -3471,8 +3753,13 @@ class AnimeHandler(BaseHTTPRequestHandler):
             shiki = {"ready": bool(db["client"].get("id")), "nick": "" if t.get("broken") else t.get("nick") or ""}
             if sess == OWNER:
                 shiki["redirect_uri"] = self._shiki_redirect_uri()
+            ydb = yt_auth()
+            yt = ydb["tokens"].get(sess) or {}
+            yt = {"ready": bool(ydb["client"].get("id")), "channel": "" if yt.get("broken") else yt.get("channel") or ""}
+            if sess == OWNER:
+                yt["redirect_uri"] = self._shiki_redirect_uri().replace("/api/shikimori/", "/api/youtube/")
             self._send_json({"authed": True, "settings": load_data(sess).get("settings", {}), "owner": sess == OWNER,
-                             "login": user_nick(sess), "shiki": shiki})
+                             "login": user_nick(sess), "shiki": shiki, "yt": yt})
             return
 
         if rel.startswith("/api/"):
@@ -3544,7 +3831,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
             if rel == "/api/data":
                 self._send_json({**default_data(), "settings": {"shikimori_nick": ""}})
                 return
-            if rel.startswith("/api/shikimori/c") or rel == "/api/queue":
+            if rel.startswith("/api/shikimori/c") or rel.startswith("/api/youtube/") or rel == "/api/queue":
                 self._send_json({"error": "Войди под своим логином"}, 403)
                 return
             if rel == "/api/social":
@@ -3556,6 +3843,15 @@ class AnimeHandler(BaseHTTPRequestHandler):
                 return
         if rel in ("/api/shikimori/connect", "/api/shikimori/callback"):
             self._shiki_oauth(rel, qs)
+            return
+        if rel in ("/api/youtube/connect", "/api/youtube/callback"):
+            self._yt_oauth(rel, qs)
+            return
+        if rel == "/api/youtube/feed":
+            try:
+                self._send_json(cached_feed("ytfeed", 900, yt_feed, bool(qs.get("fresh")))["data"])
+            except Exception as e:
+                self._send_json({"error": str(e)[:200]}, 502)
             return
 
         if rel == "/api/queue":
@@ -3811,6 +4107,18 @@ class AnimeHandler(BaseHTTPRequestHandler):
                 db = shiki_auth()
                 db["client"] = {"id": str(body.get("id") or "").strip(), "secret": str(body.get("secret") or "").strip()}
                 write_private(SHIKI_AUTH_FILE, db)
+            self._send_json({"ok": True})
+            return
+        if rel == "/api/youtube/client" and user == OWNER:
+            with _yt_auth_lock:
+                db = yt_auth()
+                db["client"] = {"id": str(body.get("id") or "").strip(), "secret": str(body.get("secret") or "").strip()}
+                write_private(YT_AUTH_FILE, db)
+            self._send_json({"ok": True})
+            return
+        if rel == "/api/youtube/disconnect":
+            yt_disconnect(user)
+            yt_feed_reset()
             self._send_json({"ok": True})
             return
         if rel == "/api/shikimori/disconnect":

@@ -108,6 +108,11 @@ uv run animax.py user НикДруга                # пароль приду�
 [shikimori.io/oauth/applications/new](https://shikimori.io/oauth/applications/new) и вписывает Client ID и Secret в настройках
 сайта (там же готовый Redirect URI). Дальше каждый подключает свой аккаунт кнопкой.
 
+YouTube подключается так же: хозяин создаёт проект в [Google Cloud](https://console.cloud.google.com/), включает YouTube Data API v3,
+публикует приложение ("Publish app", иначе вход слетает через 7 дней), создаёт OAuth-клиент Web application с Redirect URI из
+настроек и вписывает Client ID и Secret. Новые видео подписок всех подключённых (RSS каналов, без квоты) видны во вкладке
+"Кино", раздел YouTube, с отметкой, у кого канал в подписках. "Смотреть позже" Google через API не отдаёт.
+
 ## Настройка
 
 `config.json` рядом с `animax.py` (или путь в `ANIMAX_CONFIG`). Основные поля можно задать переменными окружения.

@@ -1322,6 +1322,18 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
       <input id="setShikiId" placeholder="Client ID" autocomplete="off"><input id="setShikiSecret" type="password" placeholder="Client Secret" autocomplete="new-password">
       <button type="button" class="small" onclick="saveShikiApp()">Сохранить и подключить</button>
     </div>
+    <div class="set-h">YouTube</div>
+    <div class="set-row"><span>Аккаунт YouTube<small id="setYtState"></small></span><button type="button" class="small" id="setYtBtn" onclick="ytConnect()"></button></div>
+    <div id="setYtApp" class="field hidden">
+      <span>Один раз, минут на 10, в <a href="https://console.cloud.google.com/" target="_blank" rel="noopener" style="color:var(--accent2)">console.cloud.google.com</a>:
+        1) новый проект AniMax; 2) "APIs &amp; Services" - "Library" - включить YouTube Data API v3; 3) "Google Auth Platform" - заполнить
+        название и почту, аудитория External, затем "Audience" - "Publish app" (в режиме Testing вход слетает через 7 дней);
+        4) "Clients" - "Create client" - Web application, в Authorized redirect URIs вставить адрес ниже; 5) Client ID и Secret - сюда.
+        При входе Google скажет, что приложение не проверено: "Дополнительно" - "Перейти на AniMax".</span>
+      <input id="setYtUri" readonly onclick="this.select()">
+      <input id="setYtId" placeholder="Client ID" autocomplete="off"><input id="setYtSecret" type="password" placeholder="Client Secret" autocomplete="new-password">
+      <button type="button" class="small" onclick="saveYtApp()">Сохранить и подключить</button>
+    </div>
     <div class="field"><span>Мой ник</span>
       <div style="display:flex;gap:6px"><input id="setShikiNick" placeholder="Ник на Shikimori" style="flex:1" onkeydown="if(event.key==='Enter'){event.preventDefault();saveNickFromSettings();}">
         <button type="button" class="small" onclick="saveNickFromSettings()">Сохранить</button></div></div>
@@ -1983,6 +1995,7 @@ async function openSettings(){
   document.getElementById('setGuest').classList.toggle('hidden', !state.me?.guest);
   document.getElementById('setPersonal').classList.toggle('hidden', !!state.me?.guest);
   renderShikiConnect();
+  renderYtConnect();
   document.getElementById('settingsModal').classList.remove('hidden');
   if(!state.social && !state.me?.guest){ await loadSocial(false); fillShikiSettings(); }
 }
@@ -2052,9 +2065,38 @@ async function saveShikiSync(on){
   try{ applySettingsResponse((await apiFetch('/data/settings', { method: 'POST', body: JSON.stringify({ shiki_sync: on }) })).settings); }
   catch(err){ toast(err.message); renderShikiConnect(); }
 }
+// --- Аккаунт YouTube: подписки каждого - в "Кино", оттуда "+" в очередь ---
+function renderYtConnect(){
+  // Хозяину форма видна, пока сам не подключился: с опечаткой в Client ID Google назад на сайт не вернёт
+  const y = state.me?.yt || {}, el = id => document.getElementById(id), setup = !y.channel && state.me?.owner;
+  if(!el('setYtState')) return;
+  el('setYtState').textContent = y.channel ? `Подключён ${y.channel}: новые видео подписок - во вкладке "Кино"`
+    : y.ready || setup ? 'Не подключён' : 'Хозяин сайта ещё не включил';
+  el('setYtBtn').textContent = y.channel ? 'Отключить' : 'Подключить';
+  el('setYtBtn').classList.toggle('hidden', !y.channel && !y.ready);
+  el('setYtApp').classList.toggle('hidden', !setup);
+  el('setYtUri').value = y.redirect_uri || '';
+}
+async function ytConnect(){
+  if(!state.me?.yt?.channel){ location.href = API + '/youtube/connect'; return; }
+  if(!confirm('Отключить YouTube? Его подписки пропадут из "Кино".')) return;
+  try{ await apiFetch('/youtube/disconnect', { method: 'POST', body: '{}' }); state.me.yt.channel = ''; renderYtConnect(); state.ytFeed = null; }catch(err){ toast(err.message); }
+}
+async function saveYtApp(){
+  const id = document.getElementById('setYtId').value.trim(), secret = document.getElementById('setYtSecret').value.trim();
+  if(!id || !secret){ toast('Нужны Client ID и Client Secret'); return; }
+  try{ await apiFetch('/youtube/client', { method: 'POST', body: JSON.stringify({ id, secret }) }); location.href = API + '/youtube/connect'; }catch(err){ toast(err.message); }
+}
 // Вернулись с Shikimori после согласия
 function shikiReturnNote(){
   const q = new URLSearchParams(location.search), note = q.get('shiki');
+  const yt = q.get('yt');
+  if(yt !== null){
+    q.delete('yt');
+    history.replaceState(null, '', location.pathname + (String(q) ? '?' + q : '') + location.hash);
+    toast(yt === 'ok' ? 'YouTube подключён: новые видео подписок - в "Кино", раздел YouTube' : yt);
+    if(yt === 'ok') setKino('yt');
+  }
   if(note === null) return;
   q.delete('shiki');
   history.replaceState(null, '', location.pathname + (String(q) ? '?' + q : '') + location.hash);
@@ -2352,11 +2394,17 @@ function makeCard(item, opts={}){
     rm.onclick = e => { e.preventDefault(); e.stopPropagation(); opts.onRemove(); };
     div.querySelector('.poster').appendChild(rm);
   }
-  if(state.queue && opts.queue !== false){
-    const q = document.createElement('button'), hits = queueHits(item.id), inQueue = hits.length > 0;
+  // "+" есть сразу, даже если очереди ещё грузятся: нажатие подождёт их
+  if(state.me && !state.me.guest && opts.queue !== false){
+    const q = document.createElement('button'), hits = state.queue ? queueHits(item.id) : [], inQueue = hits.length > 0;
     q.type = 'button'; q.className = 'card-q' + (inQueue ? ' on' : ''); q.textContent = inQueue ? '✓' : '+';
     q.title = inQueue ? 'Уже в очереди: ' + hits.map(h => h.list.name).join(', ') : 'Добавить в очередь';
-    q.onclick = e => { e.preventDefault(); e.stopPropagation(); queueAddMenu(q, item.id, () => { q.textContent = '✓'; q.classList.add('on'); }); };
+    q.onclick = async e => {
+      e.preventDefault(); e.stopPropagation();
+      if(!state.queue) await loadQueue();
+      if(!state.queue){ toast('Очереди не загрузились, попробуй ещё раз'); return; }
+      queueAddMenu(q, item.id, () => { q.textContent = '✓'; q.classList.add('on'); });
+    };
     div.querySelector('.poster').appendChild(q);
   }
   return div;
@@ -3356,7 +3404,11 @@ async function loadKino(reset){
   state.kinoLoaded = true;
   const seq = state.kinoSeq = (state.kinoSeq || 0) + 1;  // до раннего выхода: старый ответ не перерисует вкладку
   more.classList.add('hidden');
-  if(k.section === 'yt' && !k.q){ grid.innerHTML = emptyStateHtml('▶', 'Найди ролик', 'Напиши, что ищешь, или вставь ссылку на YouTube. Смотреть можно и вместе в комнате.'); return; }
+  if(k.section === 'yt' && !k.q){
+    if(state.me?.guest) grid.innerHTML = emptyStateHtml('▶', 'Найди ролик', 'Напиши, что ищешь, или вставь ссылку на YouTube.');
+    else loadYtFeed(grid);
+    return;
+  }
   if(reset){ k.page = 1; grid.innerHTML = Array(12).fill('<div class="skeleton skel-grid-card"></div>').join(''); } else k.page++;
   try{
     const res = await apiFetch(k.section === 'yt' ? '/yt?q=' + encodeURIComponent(k.q) : `/kino?section=${k.section}&page=${k.page}` + (k.q ? '&q=' + encodeURIComponent(k.q) : ''));
@@ -3369,6 +3421,35 @@ async function loadKino(reset){
     more.classList.toggle('hidden', !!k.q || k.section === 'yt' || items.length < 30);
   }catch(err){
     if(seq === state.kinoSeq) grid.innerHTML = emptyStateHtml('⚠', 'Не загрузилось', err.message);
+  }
+}
+
+// Раздел YouTube без запроса: новое в подписках у всех, кто подключил YouTube, у каждого видео - у кого оно в подписках
+async function loadYtFeed(grid){
+  const y = state.me?.yt || {}, seq = state.kinoSeq;
+  const hint = 'Напиши сверху, что ищешь, или вставь ссылку на ролик.';
+  const connect = y.channel ? '' : y.ready ? `<button type="button" class="primary small" onclick="ytConnect()">Подключить мой YouTube</button>`
+    : state.me?.owner ? `<button type="button" class="small" onclick="openSettings()">Включить в настройках</button>` : '';
+  grid.innerHTML = Array(8).fill('<div class="skeleton skel-grid-card"></div>').join('');
+  try{
+    const res = await apiFetch('/youtube/feed');
+    if(seq !== state.kinoSeq) return;
+    state.ytFeed = res;
+    const items = res.items || [];
+    grid.innerHTML = '';
+    if(!items.length){
+      grid.innerHTML = emptyStateHtml('▶', res.people?.length ? 'В подписках за 3 недели новых видео нет' : 'Подключи YouTube - здесь будут новые видео подписок',
+        (res.errors?.length ? res.errors.join('; ') + '. ' : '') + hint) + connect;
+      return;
+    }
+    const head = document.createElement('div');
+    head.className = 'q-sum'; head.style.gridColumn = '1/-1';
+    head.innerHTML = `Новое в подписках: ${esc(res.people.join(', '))}. ${esc(hint)} ${connect}` + (res.errors?.length ? ` <span style="color:var(--muted)">${esc(res.errors.join('; '))}</span>` : '');
+    grid.appendChild(head);
+    const me = state.me?.login;
+    items.forEach(it => grid.appendChild(makeCard(it, { socialLines: res.people.length > 1 ? [{ nick: 'В подписках', text: it.who.map(n => n === me ? 'ты' : n).join(', '), status: 'watching' }] : [] })));
+  }catch(err){
+    if(seq === state.kinoSeq) grid.innerHTML = emptyStateHtml('⚠', 'Подписки не загрузились', err.message) + connect;
   }
 }
 
