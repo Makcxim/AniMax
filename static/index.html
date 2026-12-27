@@ -3278,7 +3278,7 @@ function queueForm(id){
 async function queueFormSave(e){
   e.preventDefault();
   const people = [...document.querySelectorAll('#queueBar .q-form input[type=checkbox]:checked')].map(i => i.value), name = document.getElementById('queueName').value;
-  const res = await queueEdit(state.queueForm === 'new' ? { action: 'new', name, people } : { action: 'edit', list: state.queueForm, name, people });
+  const res = await queueEdit(state.queueForm === 'new' || state.queueForm === 'mine' ? { action: 'new', name, people } : { action: 'edit', list: state.queueForm, name, people });
   if(res){ state.queueForm = null; renderQueue(); }
 }
 async function queueDelete(id){
@@ -3292,9 +3292,10 @@ function renderQueueBar(){
   if([...to.options].some(o => o.value === keep)) to.value = keep;
   to.classList.toggle('hidden', queueLists().length < 2);
   if(form && bar.querySelector('.q-form')?.dataset.form === form) return;  // свежие данные пришли, пока набирают название
-  const edit = form && form !== 'new' ? queueLists().find(l => l.id === form) : null;
-  bar.innerHTML = form ? `<form class="q-form" data-form="${esc(form)}" onsubmit="queueFormSave(event)"><input id="queueName" maxlength="40" required placeholder="Название, например: Вечером вдвоём" value="${esc(edit?.name || '')}">
-      <div class="q-who">${state.queue.people.map(n => `<label class="toggle"><input type="checkbox" value="${esc(n)}" ${!edit || edit.people.includes(n) ? 'checked' : ''}> ${esc(n)}</label>`).join('')}</div>
+  const edit = form && form !== 'new' && form !== 'mine' ? queueLists().find(l => l.id === form) : null;
+  bar.innerHTML = form ? `<form class="q-form" data-form="${esc(form)}" onsubmit="queueFormSave(event)"><input id="queueName" maxlength="40" required placeholder="Название, например: Вечером вдвоём" value="${esc(edit?.name || (form === 'mine' ? 'Моя очередь' : ''))}">
+      <div class="q-who">${state.queue.people.map(n => `<label class="toggle"><input type="checkbox" value="${esc(n)}" ${form === 'mine' ? (n === state.queue.me ? 'checked' : '') : !edit || edit.people.includes(n) ? 'checked' : ''}> ${esc(n)}</label>`).join('')}</div>
+      <span class="q-sum">Отмечен только ты - очередь личная: её видишь только ты, она двигается и от просмотра в одиночку, а аниме из общих очередей не забирает.</span>
       <button class="primary small" type="submit">${edit ? 'Сохранить' : 'Создать'}</button><button type="button" class="small" onclick="state.queueForm=null;renderQueueBar()">Отмена</button></form>` : '';
 }
 // Карточка очереди: всегда две кнопки - то, что нужно сейчас. Остальное - в "три точки"
@@ -3386,7 +3387,8 @@ function renderQueue(){
     track.scrollLeft = scroll.get(l.id) || 0;
   });
   const add = qBtn('+ Новая очередь', 'Название и с кем смотришь', false, () => queueForm('new'));
-  grid.appendChild(add);
+  const mine = qBtn('+ Моя личная', 'Очередь только для себя', false, () => queueForm('mine'));
+  grid.appendChild(qRow(add, mine));
   if(Math.abs(window.scrollY - pageY) > 1) window.scrollTo(0, pageY);
 }
 setInterval(() => { if(!document.hidden) loadQueue(); }, 120000);

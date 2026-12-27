@@ -1792,12 +1792,19 @@ def kino_search(q: str) -> list:
     hits = imdb_suggest(q)
     wd = _try(wd_by_imdb, [h["imdb"] for h in hits]) or {}
     ids = kino_ids()
+    kps = [(wd.get(h["imdb"]) or {}).get("kp") or ids.get(h["imdb"]) for h in hits]
+    # Рейтинг Кинопоиска - всем карточкам сразу (по сутки в кэше); не успел за 5 с - карточка без звезды
+    pool = ThreadPoolExecutor(max_workers=8)
+    jobs = {kp: pool.submit(_try, kp_rating, kp) for kp in set(filter(None, kps))}
+    futures_wait(list(jobs.values()), timeout=5)
+    pool.shutdown(wait=False)
     out = []
-    for h in hits:
+    for h, kp in zip(hits, kps):
         w = wd.get(h["imdb"]) or {}
-        kp = w.get("kp") or ids.get(h["imdb"])
         xid = (f"kp{kp}" if kp else h["imdb"]) + ("s1" if h["kind"] == "tv" else "")
-        out.append(_kino_card(xid, w.get("ru") or "", h["name"], h["poster"], h["year"], h["kind"]))
+        job = jobs.get(kp)
+        score = (job.result() or "") if job and job.done() else ""
+        out.append(_kino_card(xid, w.get("ru") or "", h["name"], h["poster"], h["year"], h["kind"], score))
     return out
 
 
@@ -2967,10 +2974,15 @@ def _queue_absorb(lst: dict, it: dict) -> None:
         there.update(state=it["state"], ep=it["ep"])
 
 
+def queue_personal(x: dict) -> bool:
+    """Личная очередь - из одного человека. На неё не действует "одно аниме - одна очередь": своё не забирает из общих."""
+    return len(x["people"]) == 1
+
+
 def _queue_merge_dupes(q: dict) -> bool:
-    """Одно аниме - одна очередь. Лежит в нескольких - остаётся там, где больше людей, и забирает прогресс остальных."""
+    """Одно аниме - одна общая очередь. Лежит в нескольких - остаётся там, где больше людей, и забирает прогресс остальных."""
     where = {}
-    for x in q["lists"].values():
+    for x in [x for x in q["lists"].values() if not queue_personal(x)]:
         for aid in x["items"]:
             where.setdefault(aid, []).append(x)
     dupes = {aid: ls for aid, ls in where.items() if len(ls) > 1}
@@ -2993,7 +3005,9 @@ def queue_public(user: str) -> dict:
     """Все очереди: свои первыми. Менять любую может каждый, у кого есть логин."""
     nick = user_nick(user)
     with _queue_lock:
-        lists = sorted(queue_load()["lists"].values(), key=lambda x: (nick not in x["people"], x["at"]))
+        # Чужие личные очереди не показываются: это его список, не общий
+        lists = sorted([x for x in queue_load()["lists"].values() if not queue_personal(x) or nick in x["people"]],
+                       key=lambda x: (nick not in x["people"], x["at"]))
     for x in lists:
         x["items"] = sorted(x["items"].values(), key=lambda i: -i["at"])
     with_genres(*[x["items"] for x in lists])
@@ -3050,7 +3064,8 @@ def queue_edit(user: str, body: dict) -> dict:
         elif action == "add":
             fresh = [c for c in added if c["id"] not in lst["items"]]
             for i, c in enumerate(fresh):
-                other = next((x for x in q["lists"].values() if x is not lst and c["id"] in x["items"]), None)
+                other = None if queue_personal(lst) else next(
+                    (x for x in q["lists"].values() if x is not lst and c["id"] in x["items"] and not queue_personal(x)), None)
                 if other:  # одно аниме - одна очередь: из другой переезжает вместе с прогрессом
                     _queue_absorb(lst, other["items"].pop(c["id"]))
                     moved.append(other["name"])
@@ -3108,16 +3123,20 @@ def queue_to_shiki(user: str, it: dict, step: int) -> None:
 
 
 def queue_progress(user: str, body: dict) -> None:
-    """Смотрят в комнате вдвоём или больше - очередь сама встаёт на досмотренную серию. Просмотр в одиночку её не двигает,
-    гость без логина и ушедший на другую страницу не считаются."""
-    room, aid, ep = room_get(str(body.get("room") or "")), str(body.get("id") or ""), str(body.get("ep") or "")
-    if not room:
-        return
-    now = time.time()
-    with room["cond"]:
-        here = {user_nick(m["user"]) for m in room["members"].values()
-                if m.get("user") and not m.get("gone") and not m.get("away") and now - m["seen"] < 60}
-        if str(room["state"].get("anime_id")) != aid or user_nick(user) not in here or len(here) < 2:
+    """Общая очередь сама встаёт на досмотренную серию, когда в комнате смотрят хотя бы двое её людей; гость без логина и ушедший
+    на другую страницу не считаются. Личная очередь двигается от любого своего просмотра, и в одиночку."""
+    room, aid, ep, me = room_get(str(body.get("room") or "")), str(body.get("id") or ""), str(body.get("ep") or ""), user_nick(user)
+    here = {me}
+    if room:
+        now = time.time()
+        with room["cond"]:
+            members = {user_nick(m["user"]) for m in room["members"].values()
+                       if m.get("user") and not m.get("gone") and not m.get("away") and now - m["seen"] < 60}
+            if str(room["state"].get("anime_id")) == aid and me in members:
+                here = members
+    with _queue_lock:
+        if not any(aid in x["items"] and me in x["people"] and (queue_personal(x) or len(here & set(x["people"])) >= 2)
+                   for x in queue_load()["lists"].values()):
             return
     fresh = {}
     if body.get("mark_watched") and aid.isdecimal():
@@ -3128,8 +3147,8 @@ def queue_progress(user: str, body: dict) -> None:
             pass
     with _queue_lock:
         q = queue_load()
-        # Очередь, где он есть и где смотрят хотя бы двое её людей: третий в комнате (гость, друг из другой очереди) не мешает
-        lists = [x for x in q["lists"].values() if aid in x["items"] and user_nick(user) in x["people"] and len(here & set(x["people"])) >= 2]
+        # Своя личная или общая, где смотрят хотя бы двое её людей: третий в комнате (гость, друг из другой очереди) не мешает
+        lists = [x for x in q["lists"].values() if aid in x["items"] and me in x["people"] and (queue_personal(x) or len(here & set(x["people"])) >= 2)]
         changed = False
         for x in lists:
             it = x["items"][aid]
@@ -4087,7 +4106,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
         user = self._user()
         if isinstance(body.get("id"), str) and body["id"].startswith("tt"):
             body["id"] = kino_canon(body["id"])  # плеер открыт под tt, а номер Кинопоиска уже нашёлся
-        if rel == "/api/data/progress" and body.get("room"):
+        if rel == "/api/data/progress":
             try:
                 queue_progress(user, body)
             except Exception as e:
