@@ -764,6 +764,7 @@ section{animation:fadeIn .22s ease}
 .sg-empty{padding:10px;color:var(--muted);font-size:13px;text-align:center}
 .sg-head{padding:6px 8px 2px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
 .search-part{margin-bottom:22px}
+.yt-steps{margin:0;padding-left:20px;display:grid;gap:4px;font-size:13px;line-height:1.4}
 .franchise{margin:18px 0 6px}
 .franchise h3{margin:0 0 10px}
 .fr-track{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px;scroll-snap-type:x proximity}
@@ -1312,6 +1313,22 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
       <select id="setRoute" onchange="saveLocalSettings()"><option value="auto">Авто</option></select></label>
 
     <div id="setPersonal" style="display:contents">
+    <div class="set-h">YouTube</div>
+    <div class="set-row"><span>Аккаунт YouTube<small id="setYtState"></small></span><button type="button" class="small" id="setYtBtn" onclick="ytConnect()"></button></div>
+    <div id="setYtApp" class="field hidden">
+      <span>Один раз, минут на 10, в <a href="https://console.cloud.google.com/" target="_blank" rel="noopener" style="color:var(--accent2)">console.cloud.google.com</a>:</span>
+      <ol class="yt-steps">
+        <li>Новый проект AniMax.</li>
+        <li>"APIs &amp; Services" - "Library" - включить YouTube Data API v3.</li>
+        <li>"Google Auth Platform": название и почта, аудитория External. Затем "Audience" - "Publish app", иначе вход слетает через 7 дней.</li>
+        <li>"Clients" - "Create client" - Web application. В Authorized redirect URIs вставить адрес ниже.</li>
+        <li>Client ID и Secret - в поля ниже.</li>
+      </ol>
+      <span>При входе Google скажет, что приложение не проверено: "Дополнительно" - "Перейти на AniMax".</span>
+      <input id="setYtUri" readonly onclick="this.select()">
+      <input id="setYtId" placeholder="Client ID" autocomplete="off"><input id="setYtSecret" type="password" placeholder="Client Secret" autocomplete="new-password">
+      <button type="button" class="small" onclick="saveYtApp()">Сохранить и подключить</button>
+    </div>
     <div class="set-h">Shikimori и друзья</div>
     <div class="set-row" id="setShikiRow"><span>Связь с Shikimori<small id="setShikiState"></small></span><button type="button" class="small" id="setShikiBtn" onclick="shikiConnect()"></button></div>
     <label class="set-row" id="setShikiSyncRow"><span>Отмечать серии на Shikimori<small>Досмотрел серию здесь - на Shikimori сдвинется само</small></span><input type="checkbox" id="setShikiSync" onchange="saveShikiSync(this.checked)"></label>
@@ -1321,18 +1338,6 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
       <input id="setShikiUri" readonly onclick="this.select()">
       <input id="setShikiId" placeholder="Client ID" autocomplete="off"><input id="setShikiSecret" type="password" placeholder="Client Secret" autocomplete="new-password">
       <button type="button" class="small" onclick="saveShikiApp()">Сохранить и подключить</button>
-    </div>
-    <div class="set-h">YouTube</div>
-    <div class="set-row"><span>Аккаунт YouTube<small id="setYtState"></small></span><button type="button" class="small" id="setYtBtn" onclick="ytConnect()"></button></div>
-    <div id="setYtApp" class="field hidden">
-      <span>Один раз, минут на 10, в <a href="https://console.cloud.google.com/" target="_blank" rel="noopener" style="color:var(--accent2)">console.cloud.google.com</a>:
-        1) новый проект AniMax; 2) "APIs &amp; Services" - "Library" - включить YouTube Data API v3; 3) "Google Auth Platform" - заполнить
-        название и почту, аудитория External, затем "Audience" - "Publish app" (в режиме Testing вход слетает через 7 дней);
-        4) "Clients" - "Create client" - Web application, в Authorized redirect URIs вставить адрес ниже; 5) Client ID и Secret - сюда.
-        При входе Google скажет, что приложение не проверено: "Дополнительно" - "Перейти на AniMax".</span>
-      <input id="setYtUri" readonly onclick="this.select()">
-      <input id="setYtId" placeholder="Client ID" autocomplete="off"><input id="setYtSecret" type="password" placeholder="Client Secret" autocomplete="new-password">
-      <button type="button" class="small" onclick="saveYtApp()">Сохранить и подключить</button>
     </div>
     <div class="field"><span>Мой ник</span>
       <div style="display:flex;gap:6px"><input id="setShikiNick" placeholder="Ник на Shikimori" style="flex:1" onkeydown="if(event.key==='Enter'){event.preventDefault();saveNickFromSettings();}">
