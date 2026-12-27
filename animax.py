@@ -1480,34 +1480,63 @@ def watch_report(src: str, ok: bool) -> None:
 
 
 # --- Кино и YouTube: те же страница, плеер, комнаты и история; номер с приставкой вместо номера Shikimori ---
-# kp<номер Кинопоиска> - фильм, kp<номер>s<сезон> - сезон сериала, yt<номер ролика> - ролик YouTube.
-# Данные Кинопоиска (название, описание, рейтинг, постер) - из Kodik: он хранит их у каждого фильма. Видео - Collaps
-# (почти всё, озвучки - дорожки одного потока, сезоны) и Kodik (русское и то, что есть у него; парсер умеет только 1 сезон).
-# Ссылка вида kinopoisk.ru/film/123, sspoisk.ru/film/123 и любое зеркало с /film/ или /series/ - тот же номер.
+# kp<номер Кинопоиска> - фильм, kp<номер>s<сезон> - сезон сериала; tt<номер IMDb>[s<сезон>] - если номера Кинопоиска нет нигде;
+# yt<номер ролика> - ролик YouTube. Поиск фильмов - подсказки IMDb (понимают кириллицу, "дюна" -> Dune), номер Кинопоиска и
+# русское название - Wikidata, описание - русская Википедия, рейтинг - rating.kinopoisk.ru. Kodik ищет с нашим токеном только
+# аниме, от него - подборки и их данные. Видео - Collaps (почти всё, озвучки - дорожки одного потока, все сезоны) и Kodik
+# (только 1 сезон). Ключ kinopoiskapiunofficial.tech в kinopoisk.token, если есть, - поиск и данные самого Кинопоиска поверх.
 
 COLLAPS_BASE = "https://api.namy.ws"
 BROWSER_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"}
-KINO_TYPES = ("foreign-movie,russian-movie,foreign-cartoon,russian-cartoon,soviet-cartoon,multi-part-film,"
-              "foreign-serial,russian-serial,cartoon-serial,documentary-serial")
-KINO_RE = re.compile(r"^kp(\d+)(?:s(\d+))?$")
-KP_LINK = re.compile(r"(?:kinopoisk|poisk|flicksbar)[\w.-]*/(?:film|series)/(\d+)", re.I)
+BOT_UA = {"User-Agent": "AniMax/1.0 (personal watch site)"}
+KINO_RE = re.compile(r"^(kp|tt)(\d+)(?:s(\d+))?$")
+KP_LINK = re.compile(r"(?:kinopoisk|sspoisk|flicksbar)[\w.-]*/(?:film|series)/(\d+)", re.I)
+IMDB_LINK = re.compile(r"imdb\.com/(?:[a-z-]+/)?title/(tt\d+)", re.I)
 YT_RE = re.compile(r"^yt([\w-]{11})$")
-YT_LINK = re.compile(r"(?:youtube\.com/(?:watch\?(?:[^ ]*&)?v=|shorts/|live/|embed/)|youtu\.be/)([\w-]{11})")
+YT_LINK = re.compile(r"(?:youtube\.com/(?:watch\?(?:[^\s&]*&)*v=|shorts/|live/|embed/)|youtu\.be/)([\w-]{11})", re.I)
 YTDLP = os.path.join(BASE_DIR, "yt-dlp")
 KP_TOKEN_FILE = os.path.join(DATA_DIR, "kinopoisk.token")
+KINO_IDS_FILE = os.path.join(os.path.dirname(DATA_FILE), "kino_ids.json")
 # Через какой выход ходить на YouTube (config.json "youtube_exit"): с части серверов он видео не отдаёт. Потоки привязаны к адресу,
 # поэтому смотреть только через этот же выход
 YT_VIA = CONFIG.get("youtube_exit") or ROUTE_ORDER[0]
+IMDB_KINDS = {"feature": "movie", "TV movie": "movie", "TV series": "tv", "TV mini-series": "tv"}
 _media_cache = {}
+_media_lock = threading.Lock()
+# Замок на ключ - из постоянного набора по хешу: не растёт и не исчезает из-под ждущего. Разные ключи редко делят замок
+_media_locks = [threading.RLock() for _ in range(256)]
+_ytdlp_slots = threading.BoundedSemaphore(2)  # yt-dlp - отдельный процесс на 5-6 с, больше двух сразу не пускаем
+KINO_MD_FILE = os.path.join(os.path.dirname(DATA_FILE), "kino_kodik.json")
+_kodik_md_lock = threading.Lock()
+_kodik_md = {}  # номер Кинопоиска -> данные из подборок Kodik (описание, рейтинг, постер); на диске - чтобы пережить перезапуск
 
 
 def _cached(key: str, ttl: int, fn):
+    """Кэш в памяти: одинаковые запросы ждут один ответ, протухшее выбрасывается, больше 3000 записей не держит."""
     hit = _media_cache.get(key)
     if hit and hit[1] > time.time():
         return hit[0]
-    val = fn()
-    _media_cache[key] = (val, time.time() + ttl)
-    return val
+    with _media_locks[hash(key) % len(_media_locks)]:
+        hit = _media_cache.get(key)
+        if hit and hit[1] > time.time():
+            return hit[0]
+        val = fn()
+        with _media_lock:
+            now = time.time()
+            for k in [k for k, v in _media_cache.items() if v[1] < now][:500]:
+                _media_cache.pop(k, None)
+            while len(_media_cache) >= 3000:
+                _media_cache.pop(next(iter(_media_cache)))
+            _media_cache[key] = (val, now + ttl)
+        return val
+
+
+def _try(fn, *a):
+    try:
+        return fn(*a)
+    except Exception as e:
+        print("Кино:", fn.__name__, repr(e)[:200], flush=True)
+        return None
 
 
 def kodik_api(endpoint: str, params: dict) -> list:
@@ -1516,8 +1545,7 @@ def kodik_api(endpoint: str, params: dict) -> list:
 
 
 def kp_api(path: str):
-    """Неофициальный API Кинопоиска (kinopoiskapiunofficial.tech): ключ бесплатный, 500 запросов в день, лежит в kinopoisk.token.
-    Без ключа данные Кинопоиска берутся из Kodik, а то, чего у Kodik нет, остаётся без описания и рейтинга."""
+    """Неофициальный API Кинопоиска (kinopoiskapiunofficial.tech): ключ бесплатный, 500 запросов в день, лежит в kinopoisk.token."""
     try:
         with open(KP_TOKEN_FILE, encoding="utf-8") as f:
             token = f.read().strip()
@@ -1533,19 +1561,179 @@ def kp_film(kp: str):
     return _cached("kpapi:" + kp, 7 * 86400, lambda: kp_api(f"/api/v2.2/films/{kp}"))
 
 
-def kino_rows(kp: str) -> list:
-    """Все озвучки фильма в Kodik, у каждой - данные Кинопоиска и сезоны."""
-    return _cached("kodik:" + kp, 6 * 3600, lambda: kodik_api("search", {"kinopoisk_id": kp, "with_material_data": "true", "with_seasons": "true"}))
+def kp_rating(kp: str) -> str:
+    """Рейтинг Кинопоиска из открытого XML (у сайта Кинопоиска капча, а этот адрес отвечает)."""
+    def get():
+        text, _, _ = fetch_text(f"https://rating.kinopoisk.ru/{kp}.xml", headers=BROWSER_UA, timeout=10)
+        for tag in ("kp_rating", "imdb_rating"):
+            m = re.search(r"<" + tag + r"[^>]*>([\d.]+)<", text)
+            if m and float(m.group(1)) > 0:
+                return f"{float(m.group(1)):.1f}"
+        return ""
+    return _cached("kprate:" + kp, 86400, get)
+
+
+# Соответствие IMDb -> Кинопоиск хранится на диске бессрочно: один фильм не получит две истории под kp и tt
+_kino_ids_lock = threading.Lock()
+
+
+def kino_ids() -> dict:
+    try:
+        with open(KINO_IDS_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def kino_ids_add(pairs: dict) -> None:
+    pairs = {tt: kp for tt, kp in pairs.items() if kp}
+    with _kino_ids_lock:
+        ids = kino_ids()
+        fresh = {tt: kp for tt, kp in pairs.items() if ids.get(tt) != kp}
+        if not fresh:
+            return
+        ids.update(fresh)
+        tmp = KINO_IDS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(ids, f)
+        os.replace(tmp, KINO_IDS_FILE)
+    _try(kino_rename, fresh)
+
+
+def kino_canon(xid: str) -> str:
+    """tt-id фильма, у которого уже известен номер Кинопоиска, - его kp-id (тот же сезон)."""
+    m = KINO_RE.match(xid)
+    kp = kino_ids().get("tt" + m.group(2)) if m and m.group(1) == "tt" else None
+    return f"kp{kp}" + (f"s{m.group(3)}" if m.group(3) else "") if kp else xid
+
+
+def kino_rename(pairs: dict) -> None:
+    """Номер Кинопоиска нашёлся позже (Wikidata не отвечала, когда фильм добавили под tt): история, отметки, избранное и
+    очереди переезжают на kp, чтобы у одного фильма не было двух историй. Совпало с уже существующим kp - сливается,
+    ничего не теряя. Повторный вызов ничего не меняет, поэтому его же зовёт запуск сервера для всех известных пар."""
+    def new_id(xid):
+        m = KINO_RE.match(str(xid))
+        return f"kp{pairs['tt' + m.group(2)]}" + (f"s{m.group(3)}" if m.group(3) else "") if m and m.group(1) == "tt" and "tt" + m.group(2) in pairs else None
+    with _queue_lock:
+        q = queue_load()
+        moved = False
+        for x in q["lists"].values():
+            for old in [k for k in x["items"] if new_id(k)]:
+                _queue_absorb(x, {**x["items"].pop(old), "id": new_id(old)})
+                moved = True
+        if moved:
+            queue_save(q)
+    for user in [OWNER] + [k for k, u in load_users().items() if k and not u.get("owner")]:
+        with _edit_lock:
+            d = load_data(user)
+            hit = False
+            for old in [k for k in d.get("history", {}) if new_id(k)]:
+                v, nid = d["history"].pop(old), new_id(old)
+                if not d["history"].get(nid) or v.get("updated", 0) > d["history"][nid].get("updated", 0):
+                    d["history"][nid] = {**v, "id": nid}
+                hit = True
+            for old in [k for k in d.get("watched", {}) if new_id(k)]:
+                v, nid = d["watched"].pop(old), new_id(old)
+                d["watched"][nid] = list(dict.fromkeys(list(d["watched"].get(nid) or []) + list(v or [])))
+                hit = True
+            for lst in [d.get("favorites") or []] + list((d.get("playlists") or {}).values()):
+                seen = {str(i.get("id")) for i in lst if isinstance(i, dict)}
+                for i in list(lst):
+                    nid = isinstance(i, dict) and new_id(i.get("id"))
+                    if nid:
+                        hit = True
+                        if nid in seen:
+                            lst.remove(i)
+                        else:
+                            i["id"] = nid
+                            seen.add(nid)
+            if hit:
+                save_data(d, user)
+
+
+def wikidata(where: str) -> list:
+    """Фильмы из Wikidata: imdb, номер Кинопоиска, русское и английское название, статья русской Википедии, год, жанры."""
+    q = ("SELECT ?imdb ?kp ?ru ?en ?wiki (MIN(?d) AS ?date) (GROUP_CONCAT(DISTINCT ?g; separator='|') AS ?genres) WHERE { " + where +
+         " OPTIONAL{?i wdt:P345 ?imdb} OPTIONAL{?i wdt:P2603 ?kp} OPTIONAL{?i rdfs:label ?ru FILTER(lang(?ru)='ru')}"
+         " OPTIONAL{?i rdfs:label ?en FILTER(lang(?en)='en')} OPTIONAL{?i wdt:P577 ?d}"
+         " OPTIONAL{?i wdt:P136 ?gi. ?gi rdfs:label ?g FILTER(lang(?g)='ru')}"
+         " OPTIONAL{?wiki schema:about ?i; schema:isPartOf <https://ru.wikipedia.org/>} } GROUP BY ?imdb ?kp ?ru ?en ?wiki")
+    data, _, _ = fetch_json("https://query.wikidata.org/sparql?format=json&query=" + urllib.parse.quote(q), headers=BOT_UA, timeout=20)
+    out = []
+    for b in data["results"]["bindings"]:
+        r = {k: v["value"] for k, v in b.items()}
+        out.append({"imdb": r.get("imdb", ""), "kp": r.get("kp", ""), "ru": r.get("ru", ""), "en": r.get("en", ""), "wiki": r.get("wiki", ""),
+                    "year": r.get("date", "")[:4], "genres": [g for g in r.get("genres", "").split("|") if g][:6]})
+    return out
+
+
+def wd_by_imdb(tts: list) -> dict:
+    tts = [t for t in dict.fromkeys(tts) if re.fullmatch(r"tt\d+", t)]
+    if not tts:
+        return {}
+    rows = _cached("wdi:" + ",".join(tts), 7 * 86400, lambda: wikidata("VALUES ?imdb {%s} ?i wdt:P345 ?imdb." % " ".join(f'"{t}"' for t in tts)))
+    out = {}
+    for r in rows:
+        out.setdefault(r["imdb"], r)
+    kino_ids_add({tt: r["kp"] for tt, r in out.items()})
+    return out
+
+
+def wd_by_kp(kp: str) -> dict:
+    rows = _cached("wdk:" + kp, 7 * 86400, lambda: wikidata('?i wdt:P2603 "%s".' % kp))
+    if rows and rows[0]["imdb"]:
+        kino_ids_add({rows[0]["imdb"]: kp})
+    return rows[0] if rows else {}
+
+
+def wiki_summary(url: str) -> str:
+    title = urllib.parse.unquote(url.rsplit("/wiki/", 1)[-1])
+    data, _, _ = fetch_json("https://ru.wikipedia.org/api/rest_v1/page/summary/" + urllib.parse.quote(title, safe=""), headers=BOT_UA, timeout=10)
+    return data.get("extract") or ""
+
+
+def imdb_suggest(q: str) -> list:
+    """Подсказки IMDb: быстро и с кириллицей. [{imdb, name, poster, year, kind}] только фильмы и сериалы."""
+    key = re.sub(r"\s+", " ", q.strip().lower())[:60]
+    data = _cached("imdbs:" + key, 86400, lambda: fetch_json(
+        "https://v3.sg.media-imdb.com/suggestion/x/" + urllib.parse.quote(key, safe="") + ".json", headers=BROWSER_UA, timeout=10)[0])
+    out = []
+    for x in data.get("d") or []:
+        if str(x.get("id", "")).startswith("tt") and x.get("q") in IMDB_KINDS:
+            img = (x.get("i") or {}).get("imageUrl") or ""
+            out.append({"imdb": x["id"], "name": x.get("l") or "", "year": str(x.get("y") or ""), "kind": IMDB_KINDS[x["q"]],
+                        "poster": img.replace("._V1_.", "._V1_QL75_UX300_.") if img else ""})
+    return out
+
+
+def _kino_card(xid: str, ru: str, en: str, poster: str, year: str, kind: str, score="", status="released") -> dict:
+    return {"id": xid, "media": "kino", "russian": ru or en, "name": en if en != ru else "", "poster": poster, "score": score, "year": year,
+            "kind": kind, "status": status, "episodes": 1 if kind == "movie" else 0, "episodes_aired": 1 if kind == "movie" else 0}
+
+
+def kodik_md(kp: str) -> dict:
+    with _kodik_md_lock:
+        if not _kodik_md:
+            try:
+                with open(KINO_MD_FILE, encoding="utf-8") as f:
+                    _kodik_md.update(json.load(f))
+            except (FileNotFoundError, ValueError):
+                pass
+            _kodik_md.setdefault("_", {})  # файл прочитан (или его нет) - второй раз не читаем
+        return _kodik_md.get(kp) or {}
 
 
 def kino_card(r: dict) -> dict:
     md = r.get("material_data") or {}
     serial = "serial" in (r.get("type") or "")
-    return {"id": f"kp{r.get('kinopoisk_id')}" + ("s1" if serial else ""), "media": "kino", "russian": md.get("title") or r.get("title") or "",
-            "name": md.get("title_en") or r.get("title_orig") or "", "poster": md.get("poster_url") or "",
-            "score": md.get("kinopoisk_rating") or md.get("imdb_rating") or "", "year": str(r.get("year") or ""),
-            "kind": "tv" if serial else "movie", "status": "ongoing" if md.get("all_status") == "ongoing" else "released",
-            "episodes": 0, "episodes_aired": 0}
+    kp = str(r.get("kinopoisk_id"))
+    kodik_md(kp)
+    keep = ("title", "title_en", "poster_url", "kinopoisk_rating", "imdb_rating", "description", "genres", "all_status", "episodes_total", "episodes_aired")
+    with _kodik_md_lock:
+        _kodik_md[kp] = {**{k: md[k] for k in keep if md.get(k)}, "year": r.get("year"), "serial": serial}
+    return _kino_card(f"kp{kp}" + ("s1" if serial else ""), md.get("title") or r.get("title") or "", md.get("title_en") or r.get("title_orig") or "",
+                      md.get("poster_url") or "", str(r.get("year") or ""), "tv" if serial else "movie",
+                      md.get("kinopoisk_rating") or md.get("imdb_rating") or "", "ongoing" if md.get("all_status") == "ongoing" else "released")
 
 
 def kino_cards(rows: list) -> list:
@@ -1569,47 +1757,66 @@ def kino_list(section: str, page: int) -> list:
     rows = kodik_api("list", params)
     if section != "new":
         rows = [r for r in rows if ((r.get("material_data") or {}).get("kinopoisk_votes") or 0) >= 3000]
-    return kino_cards(rows)[(page - 1) * 30:page * 30]
+    cards = kino_cards(rows)[(page - 1) * 30:page * 30]
+    with _kodik_md_lock:
+        while len(_kodik_md) > 3000:
+            _kodik_md.pop(next(iter(_kodik_md)))
+        snap = dict(_kodik_md)
+    tmp = f"{KINO_MD_FILE}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(snap, f, ensure_ascii=False)
+        os.replace(tmp, KINO_MD_FILE)
+    except OSError:
+        pass
+    return cards
 
 
 def kino_search(q: str) -> list:
-    m = KP_LINK.search(q) or re.fullmatch(r"\s*(\d{3,9})\s*", q)
-    found = None if m else _try(kp_api, "/api/v2.1/films/search-by-keyword?" + urllib.parse.urlencode({"keyword": q}))
+    """Фильмы и сериалы по названию (или ссылке на Кинопоиск/IMDb)."""
+    m = KP_LINK.search(q) or IMDB_LINK.search(q)
     if m:
         try:
-            d = kino_detail("kp" + m.group(1))
-            return [{**{k: d[k] for k in ("media", "russian", "name", "poster", "score", "year", "kind", "status")},
-                     "id": d["id"] + ("s1" if d["kind"] == "tv" else ""), "episodes": 0, "episodes_aired": 0}]
+            d = kino_detail(("kp" if m.group(1).isdecimal() else "") + m.group(1).lower())
         except LookupError:
             return []
-    if found:
-        return [{"id": f"kp{f['filmId']}" + ("s1" if f.get("type") in ("TV_SERIES", "MINI_SERIES") else ""), "media": "kino",
-                 "russian": f.get("nameRu") or f.get("nameEn") or "", "name": f.get("nameEn") or "", "poster": f.get("posterUrlPreview") or "",
-                 "score": f.get("rating") if re.fullmatch(r"\d\.\d", str(f.get("rating") or "")) else "", "year": str(f.get("year") or ""),
-                 "kind": "tv" if f.get("type") in ("TV_SERIES", "MINI_SERIES") else "movie", "status": "released", "episodes": 0, "episodes_aired": 0}
-                for f in found.get("films") or [] if f.get("filmId")]
-    return kino_cards(kodik_api("search", {"title": q, "types": KINO_TYPES, "with_material_data": "true", "limit": 100}))[:30]
+        return [_kino_card(d["id"], d["russian"], d["name"], d["poster"], d["year"], d["kind"], d["score"], d["status"])]
+    found = _try(kp_api, "/api/v2.1/films/search-by-keyword?" + urllib.parse.urlencode({"keyword": q}))
+    if found and found.get("films"):
+        tv = ("TV_SERIES", "MINI_SERIES")
+        return [_kino_card(f"kp{f['filmId']}" + ("s1" if f.get("type") in tv else ""), f.get("nameRu") or "", f.get("nameEn") or "",
+                           f.get("posterUrlPreview") or "", str(f.get("year") or ""), "tv" if f.get("type") in tv else "movie",
+                           f.get("rating") if re.fullmatch(r"\d\.\d", str(f.get("rating") or "")) else "")
+                for f in found["films"] if f.get("filmId")]
+    hits = imdb_suggest(q)
+    wd = _try(wd_by_imdb, [h["imdb"] for h in hits]) or {}
+    ids = kino_ids()
+    out = []
+    for h in hits:
+        w = wd.get(h["imdb"]) or {}
+        kp = w.get("kp") or ids.get(h["imdb"])
+        xid = (f"kp{kp}" if kp else h["imdb"]) + ("s1" if h["kind"] == "tv" else "")
+        out.append(_kino_card(xid, w.get("ru") or "", h["name"], h["poster"], h["year"], h["kind"]))
+    return out
 
 
 def _js_json(page: str, key: str):
     """Значение JSON после `key:` в скрипте страницы плеера."""
-    i = page.find(key + ":")
-    if i < 0:
+    m = re.search(r"\b" + key + r"\s*:\s*", page)
+    if not m:
         return None
-    j = i + len(key) + 1
-    while j < len(page) and page[j] in " \t\n":
-        j += 1
     try:
-        return json.JSONDecoder().raw_decode(page, j)[0]
+        return json.JSONDecoder().raw_decode(page, m.end())[0]
     except ValueError:
         return None
 
 
-def collaps_info(kp: str):
-    """Плеер Collaps по номеру Кинопоиска: поток HLS со всеми озвучками дорожками, у сериала - по сезонам и сериям."""
+def collaps_info(ref: str):
+    """Плеер Collaps (ref - "kp/<номер>" или "imdb/tt<номер>"): поток HLS со всеми озвучками дорожками, у сериала - по сезонам.
+    Сбой связи - ошибка, а не "фильма нет": пустой ответ кэшируется, ошибка - нет."""
     def get():
         try:
-            page, _, _ = fetch_text(f"{COLLAPS_BASE}/embed/kp/{kp}", headers=BROWSER_UA, timeout=15)
+            page, _, _ = fetch_text(f"{COLLAPS_BASE}/embed/{ref}", headers=BROWSER_UA, timeout=15)
         except ConnectionError as e:
             if "HTTP 404" in str(e):
                 return None
@@ -1633,62 +1840,63 @@ def collaps_info(kp: str):
             if hls:
                 out["film"] = {"hls": hls.group(1), "names": audio.get("names") or []}
         return out if out["film"] or out["seasons"] else None
-    return _cached("collaps:" + kp, 3600, get)
-
-
-def _try(fn, *a):
-    try:
-        return fn(*a)
-    except Exception as e:
-        print("Кино:", fn.__name__, repr(e)[:200], flush=True)
-        return None
+    return _cached("collaps:" + ref, 3600, get)
 
 
 def kino_detail(xid: str) -> dict:
     m = KINO_RE.match(xid)
     if not m:
         raise LookupError("Нет такого фильма")
-    kp, season = m.group(1), int(m.group(2) or 0)
-    rows = _try(kino_rows, kp) or []
-    col = _try(collaps_info, kp)
-    if not rows and not col:
-        raise LookupError("Этого фильма нет ни в Kodik, ни в Collaps")
-    md = next((r["material_data"] for r in rows if r.get("material_data")), {})
-    k = _try(kp_film, kp) or {}
-    if k:  # данные самого Кинопоиска поверх того, что хранит Kodik
-        md = {**md, "title": k.get("nameRu") or k.get("nameOriginal") or md.get("title"), "title_en": k.get("nameOriginal") or k.get("nameEn") or md.get("title_en"),
-              "poster_url": k.get("posterUrl") or md.get("poster_url"), "kinopoisk_rating": k.get("ratingKinopoisk") or md.get("kinopoisk_rating"),
-              "imdb_rating": k.get("ratingImdb") or md.get("imdb_rating"), "year": k.get("year") or md.get("year"),
-              "description": k.get("description") or k.get("shortDescription") or md.get("description"),
-              "genres": [g["genre"] for g in k.get("genres") or [] if g.get("genre")] or md.get("genres")}
-    r0 = rows[0] if rows else {}
-    serial = bool(k["serial"]) if "serial" in k else "serial" in (r0.get("type") or "") if rows else bool(col["seasons"])
-    seasons = sorted({int(s) for r in rows for s in (r.get("seasons") or {}) if str(s).isdecimal()} | set((col or {}).get("seasons") or {}))
-    seasons = [s for s in seasons if s > 0] or seasons
+    imdb = "tt" + m.group(2) if m.group(1) == "tt" else ""
+    kp = m.group(2) if m.group(1) == "kp" else kino_ids().get(imdb, "")
+    season = int(m.group(3) or 0)
+    w = (_try(wd_by_kp, kp) if kp else (_try(wd_by_imdb, [imdb]) or {}).get(imdb)) or {}
+    kp, imdb = kp or w.get("kp", ""), imdb or w.get("imdb", "")
+    sug = next((h for h in (_try(imdb_suggest, imdb) or []) if h["imdb"] == imdb), {}) if imdb else {}
+    k = (_try(kp_film, kp) if kp else None) or {}
+    md = kodik_md(kp) if kp else {}
+    col = _try(collaps_info, f"kp/{kp}") if kp else None
+    if not col and imdb:
+        col = _try(collaps_info, f"imdb/{imdb}")
+    if not (col or w or sug or k or md):
+        raise LookupError("Этого фильма не нашлось ни в одном источнике")
+    seasons = sorted(s for s in ((col or {}).get("seasons") or {}) if s > 0)
+    serial = bool(k["serial"]) if "serial" in k else sug["kind"] == "tv" if sug else md["serial"] if md else bool(seasons)
     eps = 1
     if serial:
-        season = season if season in seasons else (seasons[0] if seasons else 1)
-        eps = max([len(((r.get("seasons") or {}).get(str(season)) or {}).get("episodes") or {}) for r in rows]
-                  + [len(((col or {}).get("seasons") or {}).get(season) or {}), 1])
-    # У сериала в Kodik название озвучки с сезоном и серией: "Игра престолов (8 сезон) - 1 серия"
-    title = re.sub(r"\s*\(\d+ сезон\).*$", "", md.get("title") or (col or {}).get("title") or r0.get("title") or "")
-    return {"id": xid, "mal_id": "", "media": "kino", "kp": kp, "season": season if serial else 0, "seasons": seasons if serial else [],
-            "name": md.get("title_en") or r0.get("title_orig") or "", "russian": title + (f": сезон {season}" if serial and len(seasons) > 1 else ""),
-            "english": md.get("title_en") or "", "poster": md.get("poster_url") or (col or {}).get("poster") or "",
-            "score": md.get("kinopoisk_rating") or md.get("imdb_rating") or "", "year": str(md.get("year") or r0.get("year") or ""),
+        season = season if season in seasons else (seasons[0] if seasons else season or 1)
+        # Collaps не знает сериал - число серий из Kodik (иначе плеер и очередь сочтут его фильмом)
+        eps = max(len(((col or {}).get("seasons") or {}).get(season) or {}) or int(md.get("episodes_aired") or md.get("episodes_total") or 0), 1)
+    title = re.sub(r"\s*\(\d+ сезон\).*$", "", k.get("nameRu") or md.get("title") or w.get("ru") or (col or {}).get("title") or "")
+    en = k.get("nameOriginal") or md.get("title_en") or w.get("en") or sug.get("name") or ""
+    desc = k.get("description") or md.get("description") or (_try(wiki_summary, w["wiki"]) if w.get("wiki") else "") or ""
+    score = k.get("ratingKinopoisk") or md.get("kinopoisk_rating") or (_try(kp_rating, kp) if kp else "") or md.get("imdb_rating") or ""
+    # Сезон, которого нет, заменён первым: отдаём настоящий id, чтобы история и очередь не разошлись
+    cid = (f"kp{kp}" if kp else imdb) + (f"s{season}" if serial else "")
+    return {"id": cid, "mal_id": "", "media": "kino", "kp": kp, "imdb": imdb, "season": season if serial else 0, "seasons": seasons if serial else [],
+            "name": en if en != title else "", "russian": (title or en) + (f": сезон {season}" if serial and len(seasons) > 1 else ""),
+            "english": en, "poster": k.get("posterUrl") or md.get("poster_url") or sug.get("poster") or (col or {}).get("poster") or "",
+            "score": score, "year": str(k.get("year") or md.get("year") or w.get("year") or sug.get("year") or ""),
             "episodes": eps, "episodes_total": eps, "episodes_aired": eps, "kind": "tv" if serial else "movie",
-            "status": "ongoing" if md.get("all_status") == "ongoing" else "released", "genres": md.get("genres") or [],
-            "description": md.get("description") or ""}
+            "status": "ongoing" if md.get("all_status") == "ongoing" else "released",
+            "genres": [g["genre"] for g in k.get("genres") or [] if g.get("genre")] or md.get("genres") or w.get("genres") or [],
+            "description": desc}
 
 
 def kino_franchise(xid: str) -> dict:
     d = kino_detail(xid)
-    return {"items": [{"id": f"kp{d['kp']}s{s}", "name": f"Сезон {s}", "year": "", "kind": "сериал", "poster": d["poster"], "date": s,
+    base = f"kp{d['kp']}" if d["kp"] else d["imdb"]
+    return {"items": [{"id": f"{base}s{s}", "name": f"Сезон {s}", "year": "", "kind": "сериал", "poster": d["poster"], "date": s,
                        "current": s == d["season"], "my": None} for s in d["seasons"]] if len(d["seasons"]) > 1 else []}
 
 
 def collaps_find(meta):
-    col = collaps_info(meta["kp"])
+    # Как на странице: сначала по номеру Кинопоиска, нет - по IMDb
+    ref, col = "", None
+    for ref in [f"kp/{meta['kp']}"] * bool(meta["kp"]) + [f"imdb/{meta['imdb']}"] * bool(meta.get("imdb")):
+        col = _try(collaps_info, ref)  # таймаут по одному номеру - пробуем другой
+        if col:
+            break
     if not col:
         return None
     items = {"1": col["film"]} if meta["kind"] == "movie" and col["film"] else col["seasons"].get(meta["season"]) or {}
@@ -1698,12 +1906,12 @@ def collaps_find(meta):
     for it in items.values():
         names += [n for n in it["names"] if n not in names and n.lower() != "delete"]
     voices = [{"id": n, "title": n, "type": "voice", "episodes": len(items)} for n in names] or [{"id": "", "title": "Collaps", "type": "voice", "episodes": len(items)}]
-    return {"ref": {"kp": meta["kp"], "season": meta["season"] if meta["kind"] != "movie" else 0}, "voices": voices,
+    return {"ref": {"ref": ref, "season": meta["season"] if meta["kind"] != "movie" else 0}, "voices": voices,
             "episodes": sorted(items, key=lambda e: int(e) if e.isdecimal() else 0)}
 
 
 def collaps_stream(ref, ep, voice):
-    col = collaps_info(ref["kp"])
+    col = collaps_info(ref["ref"])
     it = col["film"] if not ref["season"] else (col["seasons"].get(ref["season"]) or {}).get(str(ep))
     if not it:
         raise ValueError("Collaps: нет этой серии")
@@ -1716,8 +1924,8 @@ def collaps_stream(ref, ep, voice):
 
 
 def kodik_kp_find(meta):
-    if meta["kind"] != "movie" and meta["season"] != 1:
-        return None  # парсер Kodik открывает только первый сезон
+    if not meta["kp"] or meta["kind"] != "movie" and meta["season"] != 1:
+        return None  # парсер Kodik открывает только первый сезон и только по номеру Кинопоиска
     voices = kodik_translations(meta["kp"], "kinopoisk")
     if not voices:
         return None
@@ -1732,22 +1940,32 @@ def kodik_kp_stream(ref, ep, voice):
 def yt_dlp(*args, timeout: int = 60) -> dict:
     sp = SOCKS_PROXIES[YT_VIA]
     cmd = [sys.executable, YTDLP, "-J", "--no-warnings", "--no-playlist"] + (["--proxy", f"socks5://{sp[0]}:{sp[1]}"] if sp else []) + list(args)
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    with _ytdlp_slots:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
         raise ValueError("YouTube: " + (r.stderr.strip().splitlines() or ["не ответил"])[-1][:200])
     return json.loads(r.stdout)
 
 
 def yt_info(vid: str) -> dict:
-    # Адрес потока живёт около 6 часов - держим час
-    return _cached("yt:" + vid, 3600, lambda: yt_dlp(f"https://www.youtube.com/watch?v={vid}"))
+    """Ролик без лишнего: полный ответ yt-dlp - сотни килобайт. Адрес потока живёт около 6 часов - держим час."""
+    def get():
+        d = yt_dlp(f"https://www.youtube.com/watch?v={vid}")
+        hls = [f["manifest_url"] for f in d.get("formats") or [] if (f.get("protocol") or "").startswith("m3u8") and f.get("manifest_url")]
+        return {**{k: d.get(k) for k in ("id", "title", "channel", "uploader", "duration", "upload_date", "description")}, "hls": hls[:1]}
+    return _cached("yt:" + vid, 3600, get)
+
+
+def _dur(sec) -> str:
+    sec = int(sec or 0)
+    return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60}:{sec % 60:02d}" if sec else ""
 
 
 def yt_card(e: dict) -> dict:
     vid = e.get("id") or ""
-    mins = int(e.get("duration") or 0) // 60
     return {"id": "yt" + vid, "media": "yt", "russian": e.get("title") or "", "name": e.get("channel") or e.get("uploader") or "",
-            "poster": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg", "score": "", "year": f"{mins // 60}:{mins % 60:02d}" if mins >= 60 else f"{mins} мин" if mins else "",
+            "poster": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg", "score": "", "year": (e.get("upload_date") or "")[:4],
+            "duration": int(e.get("duration") or 0), "sub": " · ".join(x for x in (e.get("channel") or e.get("uploader") or "", _dur(e.get("duration"))) if x),
             "kind": "youtube", "status": "released", "episodes": 1, "episodes_aired": 1}
 
 
@@ -1764,8 +1982,7 @@ def yt_detail(xid: str) -> dict:
     if not m:
         raise LookupError("Нет такого ролика")
     d = yt_info(m.group(1))
-    return {**yt_card(d), "id": xid, "mal_id": "", "english": "", "episodes_total": 1, "genres": [], "year": (d.get("upload_date") or "")[:4],
-            "description": (d.get("description") or "")[:3000]}
+    return {**yt_card(d), "id": xid, "mal_id": "", "english": "", "episodes_total": 1, "genres": [], "description": (d.get("description") or "")[:3000]}
 
 
 def yt_find(meta):
@@ -1773,11 +1990,11 @@ def yt_find(meta):
 
 
 def yt_stream(ref, ep, voice):
-    fmts = [f for f in yt_info(ref).get("formats") or [] if (f.get("protocol") or "").startswith("m3u8") and f.get("manifest_url")]
-    if not fmts:
+    hls = yt_info(ref).get("hls")
+    if not hls:
         _media_cache.pop("yt:" + ref, None)
         raise ValueError("YouTube не дал поток")
-    return {"streams": [{"quality": "Авто", "hls": True, "urls": {YT_VIA: sign_proxy_url(fmts[0]["manifest_url"], {}, YT_VIA)}, "audio": None}],
+    return {"streams": [{"quality": "Авто", "hls": True, "urls": {YT_VIA: sign_proxy_url(hls[0], {}, YT_VIA)}, "audio": None}],
             "skips": [], "iframe": None}
 
 
@@ -1785,21 +2002,42 @@ KINO_SOURCES = {"collaps": ("Collaps", "ru", collaps_find, collaps_stream), "kod
 YT_SOURCES = {"youtube": ("YouTube", "en", yt_find, yt_stream)}
 
 
+def media_kind(xid: str) -> str:
+    return "yt" if YT_RE.match(xid) else "kino" if KINO_RE.match(xid) else "anime" if xid.isdecimal() else ""
+
+
 def sources_for(xid: str) -> dict:
-    return YT_SOURCES if xid.startswith("yt") else KINO_SOURCES if xid.startswith("kp") else SOURCES
+    return {"yt": YT_SOURCES, "kino": KINO_SOURCES}.get(media_kind(xid), SOURCES)
 
 
 def media_detail(xid: str) -> dict:
-    return yt_detail(xid) if xid.startswith("yt") else kino_detail(xid) if xid.startswith("kp") else shiki_anime_detail(xid)
+    kind = media_kind(xid)
+    return yt_detail(xid) if kind == "yt" else kino_detail(xid) if kind == "kino" else shiki_anime_detail(xid)
+
+
+def media_card(xid: str) -> dict:
+    """Карточка фильма или ролика для очереди: те же поля, что у аниме, и настоящий id."""
+    d = media_detail(xid)
+    return {k: d.get(k) for k in ("id", "media", "russian", "name", "poster", "score", "year", "kind", "status", "episodes", "episodes_aired",
+                                  "duration", "sub", "kp", "imdb") if d.get(k) not in (None, "")}
 
 
 def media_link(q: str) -> list:
-    """Вставили ссылку на Кинопоиск или YouTube в обычный поиск - сразу этот фильм или ролик."""
+    """Вставили ссылку на Кинопоиск, IMDb или YouTube в обычный поиск - сразу этот фильм или ролик."""
     if YT_LINK.search(q):
         return yt_search(q)
-    if KP_LINK.search(q):
+    if KP_LINK.search(q) or IMDB_LINK.search(q):
         return kino_search(q)
     return []
+
+
+def link_ids(text: str) -> list:
+    """Все ссылки из текста по порядку: аниме Shikimori - номер, фильм - kp<номер> или tt<номер>, ролик - yt<номер>."""
+    pats = [(r"/animes/[a-z]*(\d+)", ""), (KP_LINK.pattern, "kp"), (IMDB_LINK.pattern, ""), (YT_LINK.pattern, "yt")]
+    found = []
+    for pat, pre in pats:
+        found += [(m.start(), pre + (m.group(1) if pre == "yt" else m.group(1).lower())) for m in re.finditer(pat, text, re.I)]
+    return list(dict.fromkeys(x for _, x in sorted(found)))
 
 
 # --- Кэш лент: ответ сразу (из памяти или с диска), обновление в фоне ---
@@ -2513,14 +2751,21 @@ def queue_edit(user: str, body: dict) -> dict:
     added, ids, fresh, moved = [], [], [], []
     lid = str(body.get("list") or "")
     if action == "add":
-        # Текст со ссылками Shikimori: из чата можно вставить сразу все. В ссылке перед номером бывает буква
-        ids = list(dict.fromkeys(re.findall(r"/animes/[a-z]*(\d+)", str(body.get("text") or "")) + ([aid] if aid.isdecimal() else [])))[:50]
+        # Текст со ссылками Shikimori, Кинопоиска, IMDb, YouTube: из чата можно вставить сразу все. В ссылке Shikimori перед номером бывает буква
+        ids = list(dict.fromkeys(link_ids(str(body.get("text") or "")) + ([aid] if media_kind(aid) else [])))[:50]
         if not ids:
-            raise ValueError("Нет ссылок на аниме с Shikimori")
-        cards = shiki_cards(ids)
-        if not cards:
-            raise ValueError("Shikimori не нашёл эти аниме")
-        added = sorted(cards, key=lambda c: ids.index(c["id"]) if c["id"] in ids else 99)
+            raise ValueError("Нет ссылок: вставь ссылку с Shikimori, Кинопоиска, IMDb или YouTube")
+        anime = [i for i in ids if i.isdecimal()]
+        other = [i for i in ids if not i.isdecimal()][:10]
+        cards = {c["id"]: c for c in shiki_cards(anime)} if anime else {}
+        # Фильм или ролик - карточка со своей страницы (у YouTube это 5 с, поэтому одновременно)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for i, c in zip(other, pool.map(lambda x: _try(media_card, x), other)):
+                if c:
+                    cards[i] = c
+        added = list({cards[i]["id"]: cards[i] for i in ids if i in cards}.values())
+        if not added:
+            raise ValueError("Не нашёл ничего по этим ссылкам")
     with _queue_lock:
         q = queue_load()
         if action in ("new", "edit"):
@@ -2583,6 +2828,8 @@ def queue_edit(user: str, body: dict) -> dict:
 def queue_to_shiki(user: str, it: dict, step: int) -> None:
     """Отметил в очереди - то же и на Shikimori, но только у того, кто нажал: чужие списки чужим нажатием не меняются.
     Кто смотрел в комнате, тому серия отмечается сама."""
+    if not str(it["id"]).isdecimal():
+        return  # фильмы и ролики на Shikimori не отмечаются
     if it["state"] == "done" or it["state"] == "watching" and step >= 0:
         shiki_push(user, it["id"], str(it.get("episodes") or it["ep"]) if it["state"] == "done" else str(it["ep"]))
         return
@@ -2618,7 +2865,7 @@ def queue_progress(user: str, body: dict) -> None:
         if str(room["state"].get("anime_id")) != aid or user_nick(user) not in here or len(here) < 2:
             return
     fresh = {}
-    if body.get("mark_watched"):
+    if body.get("mark_watched") and aid.isdecimal():
         try:
             a = shiki_card(shiki_anime(aid))  # онгоинг мог закончиться с тех пор, как его добавили
             fresh = {k: a[k] for k in ("status", "episodes", "episodes_aired")}
@@ -2667,7 +2914,7 @@ def queue_shiki_sync() -> None:
         changed = False
         for x in q["lists"].values():
             for aid, it in x["items"].items():
-                if it["state"] not in ("next", "watching"):
+                if it["state"] not in ("next", "watching") or not aid.isdecimal():
                     continue
                 total = it.get("episodes") or 0
                 seen = []
@@ -3320,7 +3567,11 @@ class AnimeHandler(BaseHTTPRequestHandler):
             if not q:
                 self._send_json({"items": []})
                 return
-            self._send_json({"items": media_link(q) or shiki_search(q)})
+            try:
+                kind = (qs.get("kind") or ["anime"])[0]
+                self._send_json({"items": media_link(q) or (kino_search(q) if kind == "kino" else yt_search(q) if kind == "yt" else shiki_search(q))})
+            except Exception as e:
+                self._send_json({"error": str(e)[:200]}, 502)
             return
 
         if rel == "/api/kino":
@@ -3347,7 +3598,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
 
         if rel.startswith("/api/anime/") and rel.endswith("/franchise"):
             fid = rel.split("/")[3]
-            self._send_json(shiki_franchise(fid, self._user()) if fid.isdecimal() else kino_franchise(fid) if fid.startswith("kp") else {"items": []})
+            self._send_json(shiki_franchise(fid, self._user()) if fid.isdecimal() else kino_franchise(fid) if media_kind(fid) == "kino" else {"items": []})
             return
 
         if rel.startswith("/api/anime/"):
@@ -3538,6 +3789,8 @@ class AnimeHandler(BaseHTTPRequestHandler):
             return
 
         user = self._user()
+        if isinstance(body.get("id"), str) and body["id"].startswith("tt"):
+            body["id"] = kino_canon(body["id"])  # плеер открыт под tt, а номер Кинопоиска уже нашёлся
         if rel == "/api/data/progress" and body.get("room"):
             try:
                 queue_progress(user, body)
@@ -3784,6 +4037,7 @@ def main():
         return
     threading.Thread(target=_push_loop, daemon=True).start()
     threading.Thread(target=_queue_sync_loop, daemon=True).start()
+    threading.Thread(target=lambda: _try(kino_rename, kino_ids()), daemon=True).start()
     server = ThreadingHTTPServer((HOST, PORT), AnimeHandler)
     server.daemon_threads = True
     print(f"AniMax: http://{HOST}:{PORT}{PREFIX}/", flush=True)

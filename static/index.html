@@ -762,6 +762,8 @@ section{animation:fadeIn .22s ease}
 .sg-all{display:block;text-align:center;padding:8px;font-size:13px;color:var(--accent);cursor:pointer;border-radius:10px}
 .sg-all:hover{background:rgba(124,92,255,.12)}
 .sg-empty{padding:10px;color:var(--muted);font-size:13px;text-align:center}
+.sg-head{padding:6px 8px 2px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.search-part{margin-bottom:22px}
 .franchise{margin:18px 0 6px}
 .franchise h3{margin:0 0 10px}
 .fr-track{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px;scroll-snap-type:x proximity}
@@ -1474,7 +1476,7 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
       <button class="genre-btn" data-genre="social" onclick="openGenres('social')">Жанры<svg class="ico ico-sm ico-chev" aria-hidden="true"><use href="#ico-chev-down"/></svg></button></div>
     <div id="queueBar" class="q-bar hidden"></div>
     <form class="toolbar hidden" id="queueTools" onsubmit="queueSubmit(event)">
-      <input id="queueInput" placeholder="Название или ссылки с Shikimori, можно вставить сразу несколько" autocomplete="off">
+      <input id="queueInput" placeholder="Название или ссылки: Shikimori, Кинопоиск, IMDb, YouTube - можно сразу несколько" autocomplete="off">
       <select id="queueTo" title="В какую очередь"></select>
       <button class="primary" type="submit">Добавить</button></form>
     <details id="socialWho" class="hidden"><summary>Чьи списки сравнивать</summary>
@@ -1828,6 +1830,9 @@ function getReleaseStatus(item){
 }
 
 function getReleaseBadge(item){
+  // Фильм и ролик: серий нет, плашка - что это такое
+  if(item.media === 'yt') return null;
+  if(item.media === 'kino') return { text: item.kind === 'tv' ? 'Сериал' : 'Фильм', cls: '' };
   const st = getReleaseStatus(item);
   const total = Number(item.episodes_total || item.episodes || 0);
   const aired = Number(item.episodes_aired || 0);
@@ -2104,8 +2109,12 @@ function applyRate(a, rate){
   loadHome();
 }
 // Серия досмотрена: сервер сам двигает счётчик на Shikimori, здесь отмечаем сразу
+// Аниме - id из цифр (номер Shikimori); фильм - kp/tt, ролик - yt
+const isAnimeId = id => /^\d+$/.test(String(id));
+const YT_URL = /youtube\.com\/(watch\?|shorts\/|live\/|embed\/)|youtu\.be\//i;
+const MEDIA_LINK = new RegExp(/(kinopoisk|sspoisk|flicksbar)[\w.-]*\/(film|series)\/\d|imdb\.com\/\S*title\/tt\d|\/animes\/[a-z]*\d/.source + '|' + YT_URL.source, 'i');
 function noteWatchedThere(id, ep){
-  if(shikiLinked() && state.data.settings?.shiki_sync !== false && /^\d+$/.test(ep))
+  if(shikiLinked() && state.data.settings?.shiki_sync !== false && /^\d+$/.test(ep) && isAnimeId(id))
     state.shikiWatchedMap[String(id)] = Math.max(state.shikiWatchedMap[String(id)] || 0, Number(ep));
 }
 function watchedCount(id){
@@ -2306,7 +2315,8 @@ function makeCard(item, opts={}){
   const scoreTxt = formatScore(item.score);
 
   const subParts = [];
-  if(item.year) subParts.push(item.year);
+  if(item.sub) subParts.push(item.sub);
+  else if(item.year) subParts.push(item.year);
   if(opts.subText) subParts.push(opts.subText);
   else if(opts.subText === undefined && item.episodes_watched !== undefined) subParts.push(`${item.episodes_watched}/${item.episodes_total || item.episodes || '?'} сер.`);
 
@@ -2342,8 +2352,7 @@ function makeCard(item, opts={}){
     rm.onclick = e => { e.preventDefault(); e.stopPropagation(); opts.onRemove(); };
     div.querySelector('.poster').appendChild(rm);
   }
-  // Очереди - только для аниме: они живут отметками Shikimori
-  if(state.queue && opts.queue !== false && /^\d+$/.test(String(item.id))){
+  if(state.queue && opts.queue !== false){
     const q = document.createElement('button'), hits = queueHits(item.id), inQueue = hits.length > 0;
     q.type = 'button'; q.className = 'card-q' + (inQueue ? ' on' : ''); q.textContent = inQueue ? '✓' : '+';
     q.title = inQueue ? 'Уже в очереди: ' + hits.map(h => h.list.name).join(', ') : 'Добавить в очередь';
@@ -2404,7 +2413,8 @@ function renderHome(){
     const meta = [];
     if(scoreTxt) meta.push(`<span class="score">★ ${esc(scoreTxt)}</span>`);
     if(heroItem.year) meta.push(esc(heroItem.year));
-    if(isCont) meta.push(`Серия ${esc(heroItem.ep)}${heroItem.time ? ' • ' + fmtTime(heroItem.time) : ''}`);
+    if(isCont && heroItem.episodes === 1){ if(heroItem.time) meta.push(fmtTime(heroItem.time)); }
+    else if(isCont) meta.push(`Серия ${esc(heroItem.ep)}${heroItem.time ? ' • ' + fmtTime(heroItem.time) : ''}`);
     else if(heroItem.episodes_aired) meta.push(`${esc(heroItem.episodes_aired)}/${esc(heroItem.episodes||'?')} сер.`);
     else if(heroItem.episodes) meta.push(`${esc(heroItem.episodes)} сер.`);
 
@@ -2437,12 +2447,13 @@ function renderHome(){
       render: it => {
         const pct = (it.duration > 0 && it.time > 0) ? Math.round((it.time / it.duration) * 100) : 0;
         const t = it.time ? ` • ${fmtTime(it.time)}` : '';
-        return makeCard(it, { bottomBadge: `Серия ${it.ep}${t}`, progressPct: pct, startEp: it.ep, onRemove: () => removeFromContinue(it.id) });
+        return makeCard(it, { bottomBadge: it.episodes === 1 ? (it.time ? fmtTime(it.time) : 'Начал') : `Серия ${it.ep}${t}`, progressPct: pct, startEp: it.ep, onRemove: () => removeFromContinue(it.id) });
       }
     },
     {
       id: 'together', title: 'Смотрим вместе', items: queueWatching(),
-      render: it => makeCard(it, { bottomBadge: `${it.ep} из ${queueTotal(it) || '?'}`, subText: it.listName, queue: false, startEp: queueNextEp(it),
+      render: it => queueTotal(it) === 1 ? makeCard(it, { bottomBadge: 'Смотрим', subText: it.listName, queue: false })
+        : makeCard(it, { bottomBadge: `${it.ep} из ${queueTotal(it) || '?'}`, subText: it.listName, queue: false, startEp: queueNextEp(it),
         progressPct: queueTotal(it) ? Math.round(it.ep / queueTotal(it) * 100) : 0 })
     },
     {
@@ -2509,28 +2520,55 @@ function scrollRow(id, dir){
 }
 
 // --- Search ---
-async function doSearch(e){
+// Один поиск на всё: аниме, фильмы и сериалы - сразу, каждый раздел по готовности; YouTube - по кнопке (он отвечает 5-6 с).
+// Ссылка на Кинопоиск, IMDb или YouTube открывает страницу сразу
+async function doSearch(e, withYt=false){
   e.preventDefault();
   const q = document.getElementById('searchInput').value.trim();
   if(!q) return;
   showTab('home');
   const sec = document.getElementById('searchSection');
-  const grid = document.getElementById('searchGrid');
+  const box = document.getElementById('searchGrid');
+  const seq = state.searchSeq = (state.searchSeq || 0) + 1;
   document.getElementById('searchTitle').textContent = `Поиск: «${q}»`;
   sec.classList.remove('hidden');
-  grid.innerHTML = Array(6).fill('<div class="skeleton skel-grid-card"></div>').join('');
-  try{
-    const res = await apiFetch('/search?q=' + encodeURIComponent(q));
-    grid.innerHTML = '';
-    if(!res.items || !res.items.length){
-      grid.innerHTML = emptyStateHtml('🔍', 'Ничего не найдено', 'Попробуй другое название на русском или английском.');
+  box.className = 'search-parts';
+  if(MEDIA_LINK.test(q) && !/\/animes\//.test(q)){
+    box.innerHTML = '<div class="grid">' + '<div class="skeleton skel-grid-card"></div>'.repeat(2) + '</div>';
+    try{
+      const items = (await apiFetch('/search?q=' + encodeURIComponent(q))).items || [];
+      if(seq !== state.searchSeq) return;
+      box.innerHTML = items.length ? '' : emptyStateHtml('🔍', 'По этой ссылке ничего не нашлось');
+      if(items.length) openAnime(items[0].id);
+    }catch(err){ if(seq === state.searchSeq) box.innerHTML = emptyStateHtml('⚠', 'Ошибка поиска', err.message); }
+    return;
+  }
+  box.innerHTML = '';
+  const parts = [['anime', 'Аниме'], ['kino', 'Фильмы и сериалы'], ['yt', 'YouTube']].map(([kind, title]) => {
+    const part = document.createElement('div');
+    part.className = 'search-part'; part.dataset.kind = kind;
+    part.innerHTML = `<div class="row-head"><div class="row-title">${title}</div></div><div class="grid"></div>`;
+    box.appendChild(part);
+    return [kind, part];
+  });
+  let empty = 0;
+  const fill = async (kind, part) => {
+    const grid = part.querySelector('.grid');
+    if(kind === 'yt' && !withYt){
+      grid.innerHTML = `<button type="button" class="small" onclick="doSearch({ preventDefault(){} }, true)">${icon('search', 'ico-sm')}Искать «${esc(q)}» на YouTube</button>`;
       return;
     }
-    res.items.forEach(it => grid.appendChild(makeCard(it)));
-    if(res.items.length === 1 && /kinopoisk|poisk|youtu\.?be/i.test(q)) openAnime(res.items[0].id);
-  }catch(err){
-    grid.innerHTML = emptyStateHtml('⚠', 'Ошибка поиска', err.message);
-  }
+    grid.innerHTML = '<div class="skeleton skel-grid-card"></div>'.repeat(kind === 'yt' ? 4 : 6);
+    try{
+      const items = (await apiFetch(`/search?kind=${kind}&q=` + encodeURIComponent(q))).items || [];
+      if(seq !== state.searchSeq) return;
+      grid.innerHTML = '';
+      if(!items.length){ part.classList.add('hidden'); if(++empty === (withYt ? 3 : 2)) box.insertAdjacentHTML('afterbegin', emptyStateHtml('🔍', 'Ничего не найдено', 'Попробуй другое название на русском или английском, или поищи на YouTube.')); return; }
+      items.forEach(it => grid.appendChild(makeCard(it)));
+    }catch(err){ if(seq === state.searchSeq) grid.innerHTML = `<span class="q-sum">Не загрузилось: ${esc(err.message)}</span>`; }
+  };
+  parts.forEach(([kind, part]) => fill(kind, part));
+  if(withYt) parts[2][1].scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 // Подсказки при наборе: сервер ищет с опечатками и неправильной раскладкой и ранжирует по похожести
 let suggestTimer = null, suggestSeq = 0, suggestSel = -1;
@@ -2540,30 +2578,39 @@ function initSearchSuggest(){
   const close = () => { box.classList.add('hidden'); suggestSel = -1; };
   input.addEventListener('input', () => {
     clearTimeout(suggestTimer);
+    suggestSeq++;  // ответ на прошлый набор больше не рисуется
     const q = input.value.trim();
     if(q.length < 2){ close(); return; }
     suggestTimer = setTimeout(async () => {
-      const seq = ++suggestSeq;
+      const seq = suggestSeq;
       box.innerHTML = '<div class="sg-empty">Ищу…</div>';
       box.classList.remove('hidden');
-      try{
-        const res = await apiFetch('/search?q=' + encodeURIComponent(q));
+      // Ссылку подсказками не разбираем (YouTube - 5 с): Enter откроет её сразу
+      if(MEDIA_LINK.test(q)){ box.innerHTML = '<div class="sg-all">Открыть по ссылке (Enter)</div>'; box.querySelector('.sg-all').onclick = () => { close(); doSearch({ preventDefault(){} }); }; return; }
+      const got = { anime: null, kino: null };
+      const draw = () => {
         if(seq !== suggestSeq) return;
-        const items = (res.items || []).slice(0, 7);
-        box.innerHTML = items.length ? items.map(it => `
+        const item = it => `
           <a class="sg-item" href="#anime/${esc(it.id)}" data-id="${esc(it.id)}">
             <img src="${esc(it.poster || '')}" alt="" loading="lazy">
             <div><div class="sg-title">${esc(it.russian || it.name)}</div>
-            <div class="sg-sub">${esc([it.name !== it.russian ? it.name : '', it.year, (getReleaseBadge(it) || {}).text].filter(Boolean).join(' · '))}</div></div>
-          </a>`).join('') + `<div class="sg-all">Все результаты по «${esc(q)}»</div>`
-          : '<div class="sg-empty">Ничего не нашлось</div>';
+            <div class="sg-sub">${esc([it.name && it.name !== it.russian ? it.name : '', it.year, it.media === 'kino' ? (it.kind === 'tv' ? 'сериал' : 'фильм') : (getReleaseBadge(it) || {}).text].filter(Boolean).join(' · '))}</div></div>
+          </a>`;
+        const group = (title, list) => list?.length ? `<div class="sg-head">${title}</div>` + list.slice(0, 4).map(item).join('') : '';
+        const waiting = got.anime === null || got.kino === null;
+        const body = group('Аниме', got.anime) + group('Фильмы и сериалы', got.kino);
+        box.innerHTML = (body || `<div class="sg-empty">${waiting ? 'Ищу…' : 'Ничего не нашлось'}</div>`)
+          + (body && waiting ? '<div class="sg-empty">Ищу ещё…</div>' : '')
+          + `<div class="sg-all" data-yt="">Все результаты по «${esc(q)}»</div><div class="sg-all" data-yt="1">${icon('search', 'ico-sm')} Искать «${esc(q)}» на YouTube</div>`;
         suggestSel = -1;
         box.querySelectorAll('.sg-item').forEach(a => a.onclick = e => {
           if(e.button !== 0 || e.ctrlKey || e.metaKey) return;
           e.preventDefault(); close(); openAnime(a.dataset.id);
         });
-        box.querySelector('.sg-all')?.addEventListener('click', () => { close(); doSearch({ preventDefault(){} }); });
-      }catch{ if(seq === suggestSeq) close(); }
+        box.querySelectorAll('.sg-all').forEach(b => b.addEventListener('click', () => { close(); doSearch({ preventDefault(){} }, !!b.dataset.yt); }));
+      };
+      ['anime', 'kino'].forEach(kind => apiFetch(`/search?kind=${kind}&q=` + encodeURIComponent(q))
+        .then(r => { got[kind] = r.items || []; }, () => { got[kind] = []; }).then(draw));
     }, 300);
   });
   input.addEventListener('keydown', e => {
@@ -3148,7 +3195,6 @@ function renderQueueBtns(){
   if(!box || !state.queue || !state.anime) return;
   const id = String(state.anime.id), hits = queueHits(id);
   box.innerHTML = '';
-  if(!/^\d+$/.test(id)) return;
   const b = qBtn(hits.length ? 'В очереди: ' + hits.map(h => h.list.name).join(', ') : '+ В очередь', 'Выбрать очередь', hits.length, () => queueAddMenu(b, id));
   box.appendChild(b);
 }
@@ -3157,9 +3203,16 @@ async function queueSubmit(e){
   e.preventDefault();
   const inp = document.getElementById('queueInput'), text = inp.value.trim();
   if(!text) return;
-  if(/\/animes\//.test(text)){ if(await queueEdit({ action: 'add', text })) inp.value = ''; return; }
+  if(MEDIA_LINK.test(text)){
+    // Ролик YouTube сервер разбирает несколько секунд
+    inp.disabled = true; toast('Добавляю…');
+    try{ if(await queueEdit({ action: 'add', text })) inp.value = ''; }finally{ inp.disabled = false; }
+    return;
+  }
   document.getElementById('socialGrid').innerHTML = Array(6).fill('<div class="skeleton skel-grid-card"></div>').join('');
-  try{ state.queueFound = { text, items: (await apiFetch('/search?q=' + encodeURIComponent(text))).items || [] }; }catch(err){ toast(err.message); }
+  const get = kind => apiFetch(`/search?kind=${kind}&q=` + encodeURIComponent(text)).then(r => r.items || [], () => []);
+  const [items, films] = await Promise.all([get('anime'), get('kino')]);
+  state.queueFound = { text, items, films };
   renderQueue();
 }
 function closeQueueSearch(){ state.queueFound = null; document.getElementById('queueInput').value = ''; renderQueue(); }
@@ -3177,7 +3230,7 @@ async function queueFormSave(e){
 }
 async function queueDelete(id){
   const l = queueLists().find(x => x.id === id);
-  if(confirm(`Удалить очередь "${l.name}" у всех? Аниме в ней: ${l.items.length}.`)) await queueEdit({ action: 'delete', list: id });
+  if(confirm(`Удалить очередь "${l.name}" у всех? В ней: ${l.items.length}.`)) await queueEdit({ action: 'delete', list: id });
 }
 function renderQueueBar(){
   const bar = document.getElementById('queueBar'), form = state.queueForm;
@@ -3194,12 +3247,13 @@ function renderQueueBar(){
 // Карточка очереди: всегда две кнопки - то, что нужно сейчас. Остальное - в "три точки"
 function queueCard(l, it){
   const me = state.queue.me, mine = l.people.includes(me), tot = queueTotal(it), names = v => l.people.filter(n => v === 0 ? !it.votes[n] : it.votes[n] === v);
-  const yes = names(1), no = names(-1), wait = names(0), w = it.state === 'watching', next = it.state === 'next', ep = queueNextEp(it), end = w && tot && it.ep >= tot;
+  const yes = names(1), no = names(-1), wait = names(0), w = it.state === 'watching', next = it.state === 'next', ep = queueNextEp(it), end = w && tot > 1 && it.ep >= tot;
+  const anime = isAnimeId(it.id), one = tot === 1;  // фильм и ролик - одна "серия"; у них нет Shikimori
   const who = arr => arr.map(n => n === me ? 'ты' : n).join(', '), watched = l.people.filter(n => queueRate(it, n)?.status === 'completed');
   const lines = next ? [['Хотят', who(yes), 'completed'], ['Не хотят', who(no), 'dropped'], ['Ждём ответа', who(wait), 'on_hold'], ['Уже видели', who(watched), 'watching']].filter(x => x[1]).map(([nick, text, status]) => ({ nick, text, status }))
-    : l.people.map(n => { const r = queueRate(it, n); return { nick: n, status: r?.status || 'on_hold', text: r ? formatSocialStatusLine(r, it) : 'нет в списке на Shikimori' }; });
-  const card = makeCard(it, { queue: false, socialLines: lines, subText: next ? `от ${it.by}` : '', ...(w ? { startEp: ep, progressPct: tot ? Math.round(it.ep / tot * 100) : 0 } : {}),
-    bottomBadge: { next: `Хотят ${yes.length} из ${l.people.length}`, watching: `Посмотрели ${it.ep} из ${tot || '?'}`, done: 'Посмотрели', dropped: 'Бросили' }[it.state] });
+    : !anime ? [] : l.people.map(n => { const r = queueRate(it, n); return { nick: n, status: r?.status || 'on_hold', text: r ? formatSocialStatusLine(r, it) : 'нет в списке на Shikimori' }; });
+  const card = makeCard(it, { queue: false, socialLines: lines, subText: next ? `от ${it.by}` : '', ...(w && !one ? { startEp: ep, progressPct: tot ? Math.round(it.ep / tot * 100) : 0 } : {}),
+    bottomBadge: { next: `Хотят ${yes.length} из ${l.people.length}`, watching: one ? 'Смотрим' : `Посмотрели ${it.ep} из ${tot || '?'}`, done: 'Посмотрели', dropped: 'Бросили' }[it.state] });
   const vote = v => queueEdit({ action: 'vote', list: l.id, id: String(it.id), vote: v }), set = (to, step) => queueSet(l, it, to, to === 'done' && tot ? tot - it.ep : step);
   const btn = (text, title, act, main, on) => { const b = qBtn(text, title, on, act); if(main) b.classList.add('primary'); return b; };
   const pair = next && yes.length > 1 && yes.length < l.people.length, toPair = () => queuePair(l, it, yes);
@@ -3207,6 +3261,7 @@ function queueCard(l, it){
   const move = btn('Перенести', 'В другую очередь', () => queueMoveMenu(move, l, it));
   let acts;
   if(end) acts = [btn('Досмотрели', 'В "Посмотрели"', () => set('done'), true), btn('Бросили', 'Больше не смотрим', () => set('dropped'))];
+  else if(w && one) acts = [btn('Смотреть', 'Открыть плеер', () => openAnime(it.id), true), btn('Посмотрели', 'В "Посмотрели"', () => set('done'))];
   else if(w) acts = [btn(`Серия ${ep}`, 'Открыть плеер', () => openAnime(it.id, ep), true), btn(`Посмотрели ${ep}`, `Отметить серию ${ep} просмотренной`, () => set('watching', 1))];
   else if(!next) acts = [btn('Вернуть', 'Снова в очередь', () => set(it.ep ? 'watching' : 'next')), move];
   else if(!mine) acts = [start, move];
@@ -3217,7 +3272,7 @@ function queueCard(l, it){
   const dots = qBtn('⋯', 'Ещё', false, () => queueMenu(dots, [
     pair && { text: `Смотреть вдвоём: ${yes.join(' и ')}`, act: toPair },
     next && { text: 'Начать смотреть', act: () => set('watching') },
-    w && it.ep > 0 && { text: 'На серию назад', act: () => set('watching', -1) },
+    w && !one && it.ep > 0 && { text: 'На серию назад', act: () => set('watching', -1) },
     w && !end && { text: 'Досмотрели до конца', act: () => set('done') },
     w && !end && { text: 'Бросили', act: () => set('dropped') },
     { text: 'Перенести в другую очередь', act: () => queueMoveMenu(dots, l, it) },
@@ -3243,9 +3298,14 @@ function renderQueue(){
   if(state.queueFound){
     const h = document.createElement('h3');
     h.className = 'q-head';
-    h.innerHTML = `Нашлось: ${state.queueFound.items.length}. Нажми "+" на нужном <button type="button" class="small" onclick="closeQueueSearch()">К очередям</button>`;
+    const f = state.queueFound, films = f.films || [];
+    h.innerHTML = `Нашлось: ${f.items.length + films.length}. Нажми "+" на нужном <button type="button" class="small" onclick="closeQueueSearch()">К очередям</button>`;
     grid.appendChild(h);
-    state.queueFound.items.forEach(it => grid.appendChild(makeCard(it)));
+    [['Аниме', f.items], ['Фильмы и сериалы', films]].forEach(([title, list]) => {
+      if(!list.length) return;
+      const sub = document.createElement('h3'); sub.className = 'q-head'; sub.textContent = title; grid.appendChild(sub);
+      list.forEach(it => grid.appendChild(makeCard(it)));
+    });
     return;
   }
   // Сначала то, что смотрим, потом что ждёт моего ответа, потом остальное; просмотренное - по кнопке
@@ -3268,7 +3328,7 @@ function renderQueue(){
     ].filter(Boolean)));
     dots.className = 'small'; headRow.appendChild(dots);
     [...open, ...(shown ? old : [])].forEach(it => track.appendChild(queueCard(l, it)));
-    if(!track.children.length) track.innerHTML = '<span class="q-sum">Пусто. Добавь аниме полем сверху или кнопкой "+" на любой карточке.</span>';
+    if(!track.children.length) track.innerHTML = '<span class="q-sum">Пусто. Добавь полем сверху (название или ссылку) или кнопкой "+" на любой карточке.</span>';
     grid.appendChild(block);
     track.scrollLeft = scroll.get(l.id) || 0;
   });
@@ -3289,15 +3349,15 @@ function setKino(section, q = ''){
 function kinoSubmit(e){
   e.preventDefault();
   const q = document.getElementById('kinoInput').value.trim();
-  setKino(/youtu\.?be/i.test(q) ? 'yt' : /kinopoisk|poisk/i.test(q) && state.kino.section === 'yt' ? 'popular' : state.kino.section, q);
+  setKino(YT_URL.test(q) ? 'yt' : MEDIA_LINK.test(q) && state.kino.section === 'yt' ? 'popular' : state.kino.section, q);
 }
 async function loadKino(reset){
   const k = state.kino, grid = document.getElementById('kinoGrid'), more = document.getElementById('kinoMore');
   state.kinoLoaded = true;
+  const seq = state.kinoSeq = (state.kinoSeq || 0) + 1;  // до раннего выхода: старый ответ не перерисует вкладку
   more.classList.add('hidden');
   if(k.section === 'yt' && !k.q){ grid.innerHTML = emptyStateHtml('▶', 'Найди ролик', 'Напиши, что ищешь, или вставь ссылку на YouTube. Смотреть можно и вместе в комнате.'); return; }
   if(reset){ k.page = 1; grid.innerHTML = Array(12).fill('<div class="skeleton skel-grid-card"></div>').join(''); } else k.page++;
-  const seq = state.kinoSeq = (state.kinoSeq || 0) + 1;
   try{
     const res = await apiFetch(k.section === 'yt' ? '/yt?q=' + encodeURIComponent(k.q) : `/kino?section=${k.section}&page=${k.page}` + (k.q ? '&q=' + encodeURIComponent(k.q) : ''));
     if(seq !== state.kinoSeq) return;
@@ -3305,7 +3365,7 @@ async function loadKino(reset){
     if(reset) grid.innerHTML = items.length ? '' : emptyStateHtml('🔍', 'Ничего не нашлось', 'Попробуй другое название или вставь ссылку на Кинопоиск.');
     items.forEach(it => grid.appendChild(makeCard(it)));
     // Вставили ссылку - сразу на страницу фильма или ролика
-    if(reset && items.length === 1 && /kinopoisk|poisk|youtu\.?be|^\d+$/i.test(k.q)) openAnime(items[0].id);
+    if(reset && items.length === 1 && MEDIA_LINK.test(k.q)) openAnime(items[0].id);
     more.classList.toggle('hidden', !!k.q || k.section === 'yt' || items.length < 30);
   }catch(err){
     if(seq === state.kinoSeq) grid.innerHTML = emptyStateHtml('⚠', 'Не загрузилось', err.message);
@@ -3562,6 +3622,11 @@ async function openAnime(id, explicitEp=null, fromHash=false){
   try{
     const a = await apiFetch('/anime/' + encodeURIComponent(id));
     if(load !== state.loadToken) return;  // уже открыли другой тайтл
+    // Сериал без сезона или с несуществующим сезоном: сервер вернул настоящий id - адрес и история идут под ним
+    if(String(a.id) !== String(id)){
+      // История и отметки под старым id (tt) переехали на сервере - то же у себя, чтобы продолжить с того же места
+      [state.data.history, state.data.watched].forEach(m => { if(m && m[id] && !m[a.id]) m[a.id] = m[id]; if(m) delete m[id]; });
+      state.openId = a.id; if(location.hash.startsWith('#anime/')) history.replaceState(null, '', '#anime/' + encodeURIComponent(a.id) + (explicitEp ? '/' + encodeURIComponent(explicitEp) : '')); }
     state.anime = a;
     state.sourceOrder = [];
     state.sourceTitles = {};
@@ -3649,7 +3714,8 @@ function renderDetailHead(){
   const isAnime = /^\d+$/.test(String(a.id));
   const ext = isAnime ? ['https://shikimori.io/animes/' + encodeURIComponent(a.id), 'Shikimori']
     : a.media === 'yt' ? ['https://www.youtube.com/watch?v=' + encodeURIComponent(String(a.id).slice(2)), 'YouTube']
-    : ['https://www.kinopoisk.ru/' + (a.kind === 'tv' ? 'series/' : 'film/') + encodeURIComponent(a.kp) + '/', 'Кинопоиск'];
+    : a.kp ? ['https://www.kinopoisk.ru/' + (a.kind === 'tv' ? 'series/' : 'film/') + encodeURIComponent(a.kp) + '/', 'Кинопоиск']
+    : ['https://www.imdb.com/title/' + encodeURIComponent(a.imdb || '') + '/', 'IMDb'];
   document.getElementById('detailHead').innerHTML = `
     <img class="detail-poster" src="${esc(a.poster)}" alt="">
     <a class="shiki-link" href="${esc(ext[0])}" target="_blank" rel="noopener" title="Открыть: ${esc(ext[1])}"><span>${esc(ext[1])}</span>${icon('out', 'ico-sm')}</a>
