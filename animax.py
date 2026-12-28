@@ -2689,6 +2689,18 @@ def _push_all() -> None:
 # в режиме "Testing" вход слетает через 7 дней.
 
 YT_AUTH_FILE = os.path.join(os.path.dirname(DATA_FILE), "youtube.json")
+PRIVACY_HTML = """<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>AniMax - конфиденциальность</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px}</style></head>
+<body><h1>AniMax: конфиденциальность</h1>
+<p>AniMax - частный сайт для совместного просмотра у нескольких друзей. Вход только по логину, выданному владельцем.</p>
+<p>Если вы подключаете YouTube, сайт с правом только на чтение (youtube.readonly) получает список ваших подписок, чтобы
+показать новые видео этих каналов вам и друзьям на сайте. Название вашего канала и токен доступа хранятся на сервере сайта
+и никому не передаются. Видео, история и подписки нигде не публикуются.</p>
+<p>Отключить можно в любой момент: в настройках сайта кнопка "Отключить" удаляет токен и отзывает доступ в Google.
+Доступ также отзывается на странице myaccount.google.com/permissions.</p>
+<p>AniMax - private watch-together site for a few friends. With read-only YouTube access it reads your subscriptions to show
+new videos of those channels on the site. Tokens are stored on the site server only and are never shared. Disconnect in the
+site settings or at myaccount.google.com/permissions.</p></body></html>"""
 YT_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
 _yt_auth_lock = threading.RLock()
 _yt_token_lock = threading.Lock()
@@ -3340,6 +3352,22 @@ def room_get(rid: str):
         return _rooms.get(rid)
 
 
+def rooms_active() -> list:
+    """Комнаты, где сейчас кто-то есть: их видят все с логином и входят одной кнопкой, без ссылки."""
+    now = time.time()
+    with _rooms_lock:
+        rooms = list(_rooms.values())
+    out = []
+    for r in rooms:
+        with r["cond"]:
+            names = [v["name"] for v in r["members"].values() if not v.get("gone") and now - v["seen"] < 60]
+            st = dict(r["state"])
+        if names:
+            out.append({"id": r["id"], "anime_id": str(st.get("anime_id") or ""), "title": st.get("title") or "", "poster": st.get("poster") or "",
+                        "ep": str(st.get("ep") or ""), "playing": bool(st.get("playing")), "names": names, "updated": r["updated"]})
+    return sorted(out, key=lambda x: -x["updated"])
+
+
 def room_event(rid: str, member: str, name: str, event: dict) -> dict:
     room = room_get(rid)
     if not room:
@@ -3691,6 +3719,16 @@ class AnimeHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
+        if rel == "/privacy":
+            # Страница политики для экрана согласия Google: без неё приложение нельзя опубликовать
+            body = PRIVACY_HTML.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         if rel in ("/", "/index.html"):
             if not os.path.exists(INDEX_FILE):
                 self._send_json({"error": "index.html not found"}, 404)
@@ -3850,7 +3888,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
             if rel == "/api/data":
                 self._send_json({**default_data(), "settings": {"shikimori_nick": ""}})
                 return
-            if rel.startswith("/api/shikimori/c") or rel.startswith("/api/youtube/") or rel == "/api/queue":
+            if rel.startswith("/api/shikimori/c") or rel.startswith("/api/youtube/") or rel in ("/api/queue", "/api/rooms"):
                 self._send_json({"error": "Войди под своим логином"}, 403)
                 return
             if rel == "/api/social":
@@ -3875,6 +3913,10 @@ class AnimeHandler(BaseHTTPRequestHandler):
 
         if rel == "/api/queue":
             self._send_json(queue_public(self._user()))
+            return
+
+        if rel == "/api/rooms":
+            self._send_json({"items": rooms_active()})
             return
 
         if rel == "/api/search":

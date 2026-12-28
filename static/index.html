@@ -764,6 +764,12 @@ section{animation:fadeIn .22s ease}
 .sg-empty{padding:10px;color:var(--muted);font-size:13px;text-align:center}
 .sg-head{padding:6px 8px 2px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
 .search-part{margin-bottom:22px}
+.live-rooms{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 18px;padding:12px 14px;border:1px solid var(--border-hi);border-radius:14px;background:rgba(124,92,255,.08)}
+.live-rooms .lr-head{font-weight:600;margin-right:4px}
+.live-room{display:flex;gap:10px;align-items:center;padding:6px 10px 6px 6px;border-radius:12px;background:rgba(255,255,255,.04)}
+.live-room img{width:34px;height:48px;object-fit:cover;border-radius:6px}
+.live-room .lr-t{font-size:13px;line-height:1.3}
+.live-room .lr-who{font-size:12px;color:var(--muted)}
 .yt-steps{margin:0;padding-left:20px;display:grid;gap:4px;font-size:13px;line-height:1.4}
 .franchise{margin:18px 0 6px}
 .franchise h3{margin:0 0 10px}
@@ -1398,6 +1404,7 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
 <main>
   <!-- HOME -->
   <section id="view-home">
+    <div class="live-rooms hidden" data-live></div>
     <div id="searchSection" class="hidden" style="margin-bottom:28px">
       <div class="page-head">
         <h2 id="searchTitle">Результаты поиска</h2>
@@ -1448,6 +1455,7 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
         <button class="genre-btn" data-genre="catalog" onclick="openGenres('catalog')">Жанры<svg class="ico ico-sm ico-chev" aria-hidden="true"><use href="#ico-chev-down"/></svg></button>
         <select id="catStatus" onchange="loadCatalog(true)"><option value="">Любой статус</option><option value="ongoing">Выходит</option><option value="released">Вышло</option><option value="anons">Анонс</option></select>
         <select id="catKind" onchange="loadCatalog(true)"><option value="">Любой тип</option><option value="tv">Сериалы</option><option value="movie">Фильмы</option><option value="ova">OVA</option><option value="ona">ONA</option><option value="special">Спешлы</option></select>
+        <label class="toggle" title="Скрыть то, что у тебя на Shikimori в &quot;Просмотрено&quot;"><input type="checkbox" id="catHideSeen" onchange="localStorage.setItem('anime_cat_hide_seen', this.checked ? '1' : '');loadCatalog(true)"> Без просмотренного</label>
         <select id="catOrder" onchange="loadCatalog(true)"><option value="popularity">По популярности</option><option value="ranked">По рейтингу</option><option value="aired_on">По дате выхода</option><option value="name">По названию</option></select>
       </div>
     </div>
@@ -1479,6 +1487,7 @@ select:hover{background-color:var(--bg4);border-color:var(--border-hi)}
       <button class="small" onclick="loadSocial(true)"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"/></svg>Обновить</button>
     </div>
 
+    <div class="live-rooms hidden" data-live></div>
     <div class="tabs two-tabs" id="socialTabs">
       <button class="active" onclick="setSocialFilter('queue')">Наши очереди<span class="q-cnt hidden"></span></button>
       <button onclick="setSocialFilter(document.getElementById('socialKind').value)">Что посмотреть</button>
@@ -2243,7 +2252,7 @@ function showTab(tab, fromHash=false){
   if(tab === 'home' && !state.home) loadHome();
   // Что начал смотреть, сразу видно в "Продолжить"; без изменений ряды остаются на своём месте
   else if(tab === 'home' && state.homeSig !== homeSig()) renderHome();
-  if(tab === 'catalog' && !state.catLoaded) loadCatalog(true);
+  if(tab === 'catalog' && !state.catLoaded){ document.getElementById('catHideSeen').checked = !!localStorage.getItem('anime_cat_hide_seen'); loadCatalog(true); }
   if(tab === 'kino' && !state.kinoLoaded) loadKino(true);
   if(tab === 'social') loadSocial(false);
   if(tab === 'shiki' && !state.shikiList) loadShikiList(false);
@@ -2782,8 +2791,14 @@ async function loadCatalog(reset){
     state.catLoaded = true;
     if(reset) grid.innerHTML = '';
     if(reset && !res.items.length) grid.innerHTML = emptyStateHtml('📭', 'Ничего не нашлось', 'Убери один из жанров или поменяй статус.');
-    res.items.forEach(it => grid.appendChild(makeCard(it)));
+    // Без просмотренного: что у меня "Просмотрено" на Shikimori или досмотрено здесь. Страница опустела - сразу следующая
+    const hide = document.getElementById('catHideSeen').checked;
+    const seen = it => myRate(it.id)?.status === 'completed' || (Number(it.episodes) > 0 && watchedCount(it.id) >= Number(it.episodes));
+    const shown = res.items.filter(it => !hide || !seen(it));
+    shown.forEach(it => grid.appendChild(makeCard(it)));
+    if(reset && res.items.length && !shown.length && !res.more) grid.innerHTML = emptyStateHtml('✓', 'Всё здесь уже просмотрено', 'Сними "Без просмотренного" или поменяй жанры.');
     more.classList.toggle('hidden', !res.more);
+    if(hide && res.more && grid.querySelectorAll('.card').length < 12 && state.catPage < 10){ loadCatalog(false); return; }
   }catch(err){
     if(token !== state.catToken) return;
     if(reset) grid.innerHTML = emptyStateHtml('⚠', 'Каталог не загрузился', err.message);
@@ -3835,6 +3850,7 @@ function renderDetailHead(){
       ${(a.description || '').length > 260 ? `<button type="button" class="desc-more" onclick="document.getElementById('descText').classList.remove('clamp');this.remove()">Показать полностью</button>` : ''}
       <div class="actions">
         <button class="primary" id="watchBtn" onclick="watchCurrent()"></button>
+        ${state.me?.guest ? '' : '<button type="button" id="togetherBtn" onclick="togetherButton()"></button>'}
         ${state.me?.guest || !isAnime ? '' : `<select id="rateSel" title="Мой список на Shikimori" onchange="pickRate(this)">${RATE_OPTIONS.map(([v, t]) =>
           `<option value="${v}" ${v === (myRate(a.id)?.status || '') ? 'selected' : ''}>${t}</option>`).join('')}</select>`}
         <span id="queueBtns" class="q-btns"></span>
@@ -3844,6 +3860,7 @@ function renderDetailHead(){
     </div>`;
   renderQueueBtns();
   updateWatchBtn();
+  updateTogetherBtn();
   if(document.getElementById('scoreRow')) scoreHint(0);
 }
 
@@ -5904,6 +5921,7 @@ async function boot(){
     if(!state.data.settings) state.data.settings = {};
     if(!state.data.settings.shikimori_nick && !state.me.guest) state.data.settings.shikimori_nick = DEFAULT_NICK;
     shikiReturnNote();
+    loadLiveRooms();
     loadShikiList(false);  // первым: по сохранённому списку главная сразу знает, что досмотрено
     handleHashChange();
     loadHome();
@@ -6041,15 +6059,61 @@ async function roomButton(){
       member: roomMemberId(), name: roomName(), state: { ...roomPlaybackFields(), playing: !videoEl.paused, skip: document.getElementById('chkAutoSkip').checked } }) });
     joinRoom(room.id);
     setTimeout(() => navigator.clipboard?.writeText(roomLink()).then(
-      () => toast('Комната создана, ссылка скопирована - отправь друзьям'),
+      () => toast('Комната создана: друзья увидят её на главной и во "Вместе", ссылка тоже скопирована'),
       () => prompt('Ссылка на комнату:', roomLink())), 300);
   }catch(e){ toast('Не удалось создать комнату: ' + e.message); }
 }
+
+// --- Сейчас смотрят вместе: комнаты видны всем с логином, вход одной кнопкой (как "Open rooms" у Lampac) ---
+async function loadLiveRooms(){
+  if(!state.me || state.me.guest || document.hidden) return;
+  try{ state.liveRooms = (await apiFetch('/rooms')).items || []; }catch{ return; }
+  renderLiveRooms();
+}
+function renderLiveRooms(){
+  const rooms = (state.liveRooms || []).filter(r => r.id !== state.room?.id);
+  document.querySelectorAll('[data-live]').forEach(box => {
+    box.classList.toggle('hidden', !rooms.length);
+    box.innerHTML = rooms.length ? `<span class="lr-head">${icon('users', 'ico-sm')} Сейчас смотрят вместе</span>` + rooms.map(r => `
+      <div class="live-room">${r.poster ? `<img src="${esc(r.poster)}" alt="">` : ''}
+        <div><div class="lr-t">${esc(r.title || 'Комната')}${r.ep ? ' · серия ' + esc(r.ep) : ''}</div><div class="lr-who">${esc([...new Set(r.names)].join(', '))}${r.playing ? '' : ' · пауза'}</div></div>
+        <button type="button" class="primary small" onclick="enterRoom(${jsa(r.id)})">Войти</button></div>`).join('') : '';
+  });
+  updateTogetherBtn();
+}
+function enterRoom(id){
+  if(state.room?.id === id){ if(state.room.state?.anime_id) openAnime(String(state.room.state.anime_id)); return; }
+  const q = new URLSearchParams(location.search); q.set('room', id);
+  history.replaceState(null, '', location.pathname + '?' + q + location.hash);
+  state.roomStay = false;
+  joinRoom(id);  // комната сама откроет свой тайтл и серию
+  toast('Заходим в комнату…');
+}
+// Кнопка на странице аниме: уже в комнате - ссылка; здесь смотрят друзья - войти к ним; иначе - создать комнату
+function liveRoomHere(){ return state.anime && (state.liveRooms || []).find(r => r.id !== state.room?.id && String(r.anime_id) === String(state.anime.id)); }
+function updateTogetherBtn(){
+  const b = document.getElementById('togetherBtn');
+  if(!b) return;
+  const here = liveRoomHere();
+  b.innerHTML = icon('users', 'ico-sm') + esc(state.room ? 'Ссылка на комнату' : here ? 'Войти к ним: ' + [...new Set(here.names)].join(', ') : 'Смотреть вместе');
+  b.title = state.room ? 'Скопировать ссылку для друзей' : here ? 'Они уже смотрят это в комнате' : 'Создать комнату: друзья увидят её на главной и войдут одной кнопкой';
+  b.classList.toggle('primary', !!here);
+}
+async function togetherButton(){
+  const here = liveRoomHere();
+  if(here && !state.room){ enterRoom(here.id); return; }
+  await roomButton();
+  updateTogetherBtn();
+  loadLiveRooms();
+}
+setInterval(loadLiveRooms, 20000);
+document.addEventListener('visibilitychange', () => { if(!document.hidden) loadLiveRooms(); });
 
 // Какое аниме открыто по адресу страницы (#anime/<id>/<серия>)
 function roomHashAnime(){ return location.hash.startsWith('#anime/') ? decodeURIComponent(location.hash.slice(7).split('/')[0]) : ''; }
 function joinRoom(id){
   leaveRoom(true);
+  setTimeout(loadLiveRooms, 1500);
   sessionStorage.setItem('anime_room_in', id);
   if(state.playerMode === 'iframe'){ state.playerMode = 'hls'; const sp = document.getElementById('selPlayer'); if(sp) sp.value = 'hls'; }
   // buffering: null - сервер ещё не знает, готов ли я; первое же сообщение уйдёт обязательно
@@ -6090,6 +6154,7 @@ function leaveRoom(silent=false){
     const q = new URLSearchParams(location.search);
     if(q.has('room')){ q.delete('room'); history.replaceState(null, '', location.pathname + (String(q) ? '?' + q : '') + location.hash); }
     toast('Вышел из комнаты');
+    setTimeout(loadLiveRooms, 1000);
   }
 }
 
@@ -6558,6 +6623,7 @@ function roomBarToggle(){
 
 function renderRoomBar(note='', force=false){
   const bar = document.getElementById('roomBar');
+  updateTogetherBtn();
   autoSkipSync();
   drawHideBtn();
   if(!state.room){ bar.classList.add('hidden'); return; }
