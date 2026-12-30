@@ -4637,6 +4637,12 @@ setInterval(() => {
 
 // Стою без кадров дольше 8 с, а кусок качается; или два куска подряд грузились дольше, чем играются
 setInterval(() => {
+  // DASH: байтов кусков не видно - просто стоит без кадров 20 с при пуске - переподключение (в комнате этим занята сверка)
+  if(state.dash && !state.room){
+    const stuckDash = state.streamEp === state.curEp && videoEl.readyState < 3 && !videoEl.paused && !nearEnd();
+    state.dashStuckAt = stuckDash ? state.dashStuckAt || Date.now() : 0;
+    if(stuckDash && Date.now() - state.dashStuckAt > 20000){ state.dashStuckAt = 0; reconnectStream(state.playToken); }
+  }
   const stuck = state.hls && state.streamEp === state.curEp && videoEl.readyState < 3 && !nearEnd() && (!videoEl.paused || state.room?.buffering);
   // Новый поток (переподключились, сменили качество) - отсчёт сначала
   if(!stuck || state.stuckHls !== state.hls){ state.stuckAt = state.stuckTick = 0; state.stuckHls = state.hls; return; }
@@ -4677,6 +4683,8 @@ function stopPlayback(){
   clearTimeout(state.failoverTimer);
   clearInterval(state.progressTimer);
   if(state.hls){ state.hls.destroy(); state.hls = null; }
+  state.dashAttempt = (state.dashAttempt || 0) + 1;
+  if(state.dash){ const dp = state.dash; state.dash = null; try{ (dp.destroy || dp.reset).call(dp); }catch{} }
   state.loadingFrag = null;
   state.slowFrags = 0;
   const v = document.getElementById('videoEl');
@@ -4829,6 +4837,33 @@ function tryRouteIndex(st, chain, idx, token){
   // Опенинг в самом начале и автопропуск включён - грузим серию сразу с конца опенинга, а не сам опенинг
   const startAt = skipStartPosition();
 
+  if(st.dash){
+    // DASH (Collaps в 1080p, Aksor): свой плеер dash.js, грузится один раз, когда понадобился. Остальное как у HLS:
+    // готовность по canplay (onReady), ошибка до старта - следующий выход, после - переподключение
+    const attempt = state.dashAttempt = (state.dashAttempt || 0) + 1;  // пока грузится dash.js, мог начаться другой выход
+    loadDash().then(() => {
+      if(token !== state.playToken || attempt !== state.dashAttempt) return;
+      if(!window.dashjs){ failNext(); return; }
+      const E = dashjs.MediaPlayer.events, dp = dashjs.MediaPlayer().create();
+      state.dash = dp;
+      dp.updateSettings({ debug: { logLevel: dashjs.Debug.LOG_LEVEL_NONE },
+        // Начинаем с 1080p (4 Мбит/с), а не с самого низкого: дальше плеер сам подстроится под канал
+        streaming: { buffer: { stableBufferTime: 60, bufferTimeAtTopQuality: 180, bufferTimeAtTopQualityLongForm: 180 },
+          abr: { initialBitrate: { video: 4000 } } } });
+      // Озвучки Collaps - дорожки одного манифеста с языком ru0, ru1...: номер в конце языка - номер озвучки
+      dp.on(E.STREAM_INITIALIZED, () => {
+        if(st.audio == null) return;
+        const tr = dp.getTracksFor('audio'), num = t => (String(t.lang).match(/(\d+)$/) || [])[1];
+        const pick = tr.some(num) ? tr.find(t => num(t) === String(st.audio)) : tr[st.audio];
+        if(pick) dp.setCurrentTrack(pick);
+      });
+      dp.on(E.FRAGMENT_LOADING_COMPLETED, () => { gotFrag = true; state.reconnectTry = 0; });
+      dp.on(E.ERROR, () => { if(state.dash !== dp) return; if(!started) failNext(); else reconnectStream(token); });
+      // Сразу с нужного места (как startPosition у hls.js): иначе плеер грузит начало и в комнате отмечается готовым раньше времени
+      dp.initialize(v, url, false, startAt > 0 ? startAt : NaN);
+    });
+    return;
+  }
   if(st.hls && window.Hls && Hls.isSupported()){
     // Запас 3 минуты вперёд: скорость до CDN бывает всего в 1,5 раза выше битрейта (замер 21.12: 2 Мбит/с при
     // 1,3 Мбит/с у 720p), и с буфером в 30 с любая просадка канала останавливала видео
@@ -4862,6 +4897,18 @@ function tryRouteIndex(st, chain, idx, token){
   } else {
     v.src = url;
   }
+}
+
+let dashLoading = null;
+function loadDash(){
+  if(window.dashjs) return Promise.resolve();
+  return dashLoading = dashLoading || new Promise(res => {
+    const el = document.createElement('script');
+    el.src = API.slice(0, -4) + '/dash.all.min.js';
+    el.onload = res;
+    el.onerror = () => { dashLoading = null; res(); };
+    document.head.appendChild(el);
+  });
 }
 
 // Обрыв посреди серии (пропал интернет, рвётся туннель выхода): переподключаемся с того же места,
@@ -5203,6 +5250,7 @@ function flashSeekIndicator(side){
 // Preview video (lazy, lowest HLS level, throttled 250ms, 3s timeout fallback)
 // Превью берёт самый лёгкий поток того же источника и выхода: кадр с 360p вместо 720p грузится в разы быстрее
 function getPreviewSourceUrl(){
+  if(getSelectedStream()?.dash) return '';  // превью шкалы - только для HLS и MP4
   const route = state.activeRoute;
   const pick = [...(state.streams || [])].filter(s => s.urls && s.urls[route])
     .sort((a, b) => (parseInt(a.quality) || 9999) - (parseInt(b.quality) || 9999))[0];

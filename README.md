@@ -185,6 +185,8 @@ everse-socks.ps1 -Server me@my-server -Bind 192.168.0.10 -RemotePort 1091
 | HiAnime | EN | sub / dub | AniSkip | логика [ani-cli](https://github.com/pystardust/ani-cli), переписана на Python |
 | Miruro | EN | sub / dub | AniSkip | логика [ani-cli](https://github.com/pystardust/ani-cli), переписана на Python |
 | Veoveo | RU | озвучки дорожками одного потока, HLS до 1080p, есть и лицензионные тайтлы | AniSkip | агрегатор Kinobox: номер Кинопоиска из YummyAnime, публичный токен площадки из iframe, список серий balancer-api; ссылки не привязаны к IP |
+| Collaps (DASH) | RU | озвучки дорожками одного манифеста, DASH VP9/AV1 до 1080p | AniSkip | по номеру Кинопоиска; ссылки привязаны к User-Agent - только через сервер, плеер dash.js |
+| Aksor | RU | статичный DASH 1080p H.264 на каждую озвучку | свои отметки, AniSkip | серии из API YummyAnime, ссылка player.aksor.tv/api/video/<hash>, сегменты только с Referer плеера |
 | CDNVideoHub | RU | десятки озвучек, MP4 до 1080p | AniSkip | API плеера "CVH" (как у YummyAnime); ссылки привязаны к адресу, видео только через выход `cvh_exit`; лицензионных тайтлов нет |
 
 Вкладка "Кино": фильмы и сериалы по номеру Кинопоиска (`kp<номер>`, сериал - `kp<номер>s<сезон>`) и ролики YouTube (`yt<номер>`),

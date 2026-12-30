@@ -506,6 +506,39 @@ def fetch_json(url: str, headers: dict = None, via: str = None, timeout: float =
 
 # --- M3U8 Rewriter ---
 
+def sign_proxy_prefix(base: str, headers: dict, via: str) -> str:
+    """Подписанный префикс: /api/proxyd/<p>/<s>/ + любой хвост. Для DASH: сегменты в манифесте - шаблон ($Number$),
+    каждый не подпишешь, а плеер сам дописывает их путь к BaseURL. В подписи - признак d (подпись обычной ссылки
+    /api/proxy для префикса не годится) и папка с хостом."""
+    parts = urllib.parse.urlsplit(base)
+    if parts.scheme not in ("http", "https") or not parts.netloc or not parts.path.endswith("/"):
+        raise ValueError("префикс прокси - только папка на хосте")
+    clean = {k: v for k, v in (headers or {}).items() if k.lower() in ("referer", "origin", "user-agent") and v}
+    raw = json.dumps({"u": base, "h": clean, "v": via, "d": 1}, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    p = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    sig = hmac.new(SECRET_KEY, p.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+    return f"{PREFIX}/api/proxyd/{p}/{sig}/"
+
+
+def rewrite_mpd(content: str, base_url: str, headers: dict, via: str) -> str:
+    """DASH-манифест через прокси. Абсолютные BaseURL - на подписанный префикс их папки (имя файла, если есть, остаётся
+    хвостом); относительные вложенные не трогаем - плеер разрешит их от уже переписанного родителя. Абсолютных нет -
+    вставляется папка самого манифеста."""
+    def folder(u):
+        sp = urllib.parse.urlsplit(u)
+        return urllib.parse.urlunsplit((sp.scheme, sp.netloc, sp.path.rsplit("/", 1)[0] + "/", "", ""))
+
+    def absolute(m):
+        u = html.unescape(m.group(2).strip())
+        sp = urllib.parse.urlsplit(u)
+        tail = sp.path.rsplit("/", 1)[1] + (("?" + sp.query) if sp.query else "")
+        return f"{m.group(1)}{html.escape(sign_proxy_prefix(folder(u), headers, via) + tail, quote=False)}</BaseURL>"
+    out, n = re.subn(r"(<(?:\w+:)?BaseURL\b[^>]*>)\s*(https?://[^<]*)</(?:\w+:)?BaseURL>", absolute, content)
+    if n:
+        return out
+    return re.sub(r"(<(?:\w+:)?MPD\b[^>]*>)", lambda m: m.group(1) + f"<BaseURL>{sign_proxy_prefix(folder(base_url), headers, via)}</BaseURL>", content, count=1)
+
+
 def rewrite_m3u8(content: str, base_url: str, headers: dict, via: str) -> str:
     out_lines = []
     uri_re = re.compile(r'URI="([^"]+)"')
@@ -1634,6 +1667,91 @@ def veo_src_stream(ref, ep, voice, retry=True):
     raise ValueError("нет этой озвучки в этой серии")
 
 
+# Collaps в DASH: у него 1080p (VP9 в "dash", AV1 в "dasha"), а в HLS - только 720. Аниме по номеру Кинопоиска, сезон - как у
+# Veoveo. Озвучки - дорожки звука одного манифеста (порядок как в audio.names). Ссылки привязаны к User-Agent страницы
+# плеера - только через сервер (исследование 30.12)
+
+def collaps_dash_find(meta):
+    kp = kp_by_shiki(meta["id"])
+    col = collaps_info(f"kp/{kp}") if kp else None
+    if not col or not col["seasons"]:
+        return None
+    season = _veo_season(meta, {k: len(v) for k, v in col["seasons"].items()}, kp)
+    eps = col["seasons"].get(season) if season is not None else None
+    if not eps:
+        return None
+    eps = {k: v for k, v in eps.items() if v.get("dash") or v.get("dasha")}
+    if not eps:
+        return None
+    names = []
+    for it in eps.values():
+        names += [n for n in it["names"] if n not in names and n.lower() != "delete"]
+    return {"ref": {"kp": kp, "season": season}, "voices": [{"id": n, "title": n, "type": "voice", "episodes": len(eps)} for n in names] or
+            [{"id": "", "title": "Collaps", "type": "voice", "episodes": len(eps)}], "episodes": sorted(eps, key=lambda e: int(e) if e.isdecimal() else 0)}
+
+
+def collaps_dash_stream(ref, ep, voice):
+    it = ((collaps_info(f"kp/{ref['kp']}") or {}).get("seasons", {}).get(ref["season"]) or {}).get(str(ep))
+    url = it and (it.get("dash") or it.get("dasha"))
+    if not url:
+        raise ValueError("нет этой серии в DASH")
+    if voice and voice not in it["names"]:
+        raise ValueError("нет этой озвучки в этой серии")
+    audio = it["names"].index(voice) if voice else None
+    hdrs = {**BROWSER_UA, "Referer": "https://api.namy.ws/", "Origin": "https://api.namy.ws"}
+    urls = {k: v for k, v in make_all_routes(url, hdrs).items() if k != "direct"}
+    return {"streams": [{"quality": "Авто", "hls": False, "dash": True, "urls": urls, "audio": audio}], "skips": [], "iframe": None}
+
+
+# Aksor (плеер из YummyAnime): статичные DASH-манифесты 1080p H.264 на каждую озвучку, без токенов. Список серий - из API
+# YummyAnime (записи "Плеер Aksor"), ссылка - player.aksor.tv/api/video/<hash>. Сегменты отдаются только с Referer плеера,
+# поэтому через сервер
+
+AKSOR_HEADERS = {"User-Agent": VEO_UA["User-Agent"], "Referer": "https://player.aksor.tv/"}
+
+
+def aksor_find(meta):
+    found, _, _ = fetch_json(f"{YUMMY_BASE}/anime?shikimori_ids={urllib.parse.quote(str(meta['id']))}", headers=VEO_UA)
+    a = next((x for x in found.get("response") or [] if str((x.get("remote_ids") or {}).get("shikimori_id")) == str(meta["id"])), None)
+    if not a:
+        return None
+    rows, _, _ = fetch_json(f"{YUMMY_BASE}/anime/{int(a['anime_id'])}/videos", headers=VEO_UA)
+    ref, voices = {}, {}
+    for v in rows.get("response") or []:
+        d = v.get("data") or {}
+        if d.get("player") != "Плеер Aksor" or not str(v.get("number") or "").isdecimal():
+            continue
+        kind, _, title = (d.get("dubbing") or "").partition(" ")
+        title = title.strip() or kind or "Aksor"
+        key = title if not kind.lower().startswith("субтитр") else "Субтитры"
+        ref.setdefault(str(v["number"]), {}).setdefault(key, str(v.get("iframe_url") or "").rsplit("/", 1)[-1])
+        voices.setdefault(key, set()).add(str(v["number"]))
+    if not ref:
+        return None
+    order = sorted(voices, key=lambda k: (k == "Субтитры", -len(voices[k])))
+    return {"ref": ref, "voices": [{"id": k, "title": k, "type": "subtitles" if k == "Субтитры" else "voice", "episodes": len(voices[k])} for k in order],
+            "episodes": sorted(ref, key=int)}
+
+
+def aksor_stream(ref, ep, voice):
+    eps = ref.get(str(ep)) or {}
+    h = eps.get(voice) if voice else next((v for k, v in eps.items() if k != "Субтитры"), next(iter(eps.values()), None))
+    if not h:
+        raise ValueError("нет этой озвучки в этой серии")
+    info, _, _ = fetch_json(f"https://player.aksor.tv/api/video/{urllib.parse.quote(h)}", headers=AKSOR_HEADERS)
+    q = info.get("qualities") or {}
+    url = next((q[k] for k in ("q4k", "q2k", "q1080", "q720", "q480", "q360") if q.get(k)), None)
+    if not url:
+        raise ValueError("Aksor не отдал видео")
+    url = url.replace(" ", "%20")
+    skips = []
+    for kind, st, ln in (("op", "opening_start", "opening_length"), ("ed", "ending_start", "ending_length")):
+        if (info.get(ln) or 0) > 0:
+            skips.append({"type": kind, "start": info.get(st) or 0, "end": (info.get(st) or 0) + info[ln]})
+    urls = {k: v for k, v in make_all_routes(url, AKSOR_HEADERS).items() if k != "direct"}
+    return {"streams": [{"quality": "1080p" if "1080" in url else "Авто", "hls": False, "dash": True, "urls": urls, "audio": None}], "skips": skips, "iframe": None}
+
+
 # HiAnime (как в ani-cli 5.1, плеер ZokoAnime находит серию по MAL id)
 
 def _hianime_embed(mal_id, ep, mode):
@@ -1708,6 +1826,8 @@ SOURCES = {
     "anime365": ("Anime365", "ru", anime365_find, anime365_src_stream),
     "cvh": ("CDNVideoHub (до 1080p)", "ru", cvh_find, cvh_src_stream),
     "veoveo": ("Veoveo (до 1080p)", "ru", veo_find, veo_src_stream),
+    "collapsa": ("Collaps (DASH, до 1080p)", "ru", collaps_dash_find, collaps_dash_stream),
+    "aksor": ("Aksor (DASH 1080p)", "ru", aksor_find, aksor_stream),
     "hianime": ("HiAnime", "en", hianime_find, hianime_src_stream),
     "miruro": ("Miruro", "en", miruro_find, miruro_src_stream),
 }
@@ -1757,7 +1877,7 @@ def watch_stream(src: str, shiki_id: str, ep: str, voice: str, auto: bool = Fals
         return fn(ref, ep, voice)
     except ValueError as e:
         # Озвучку выбрала сама страница (auto), а в этой серии её нет - любая дорожка серии. Выбранную человеком не подменяем
-        if auto and voice and src in ("cvh", "veoveo") and "озвучк" in str(e):
+        if auto and voice and src in ("cvh", "veoveo", "collapsa", "aksor") and "озвучк" in str(e):
             return fn(ref, ep, "")
         raise
 
@@ -2130,8 +2250,9 @@ def collaps_info(ref: str):
             for s in seasons:
                 if s.get("blocked"):
                     continue
-                eps = {str(e.get("episode")): {"hls": e.get("hls"), "names": (e.get("audio") or {}).get("names") or []}
-                       for e in s.get("episodes") or [] if e.get("hls")}
+                eps = {str(e.get("episode")): {"hls": e.get("hls"), "dash": e.get("dash"), "dasha": e.get("dasha"),
+                                               "names": (e.get("audio") or {}).get("names") or []}
+                       for e in s.get("episodes") or [] if e.get("hls") or e.get("dash") or e.get("dasha")}
                 if eps:
                     out["seasons"][int(s.get("season") or 1)] = eps
         else:
@@ -2213,7 +2334,7 @@ def collaps_find(meta):
 def collaps_stream(ref, ep, voice):
     col = collaps_info(ref["ref"])
     it = col["film"] if not ref["season"] else (col["seasons"].get(ref["season"]) or {}).get(str(ep))
-    if not it:
+    if not it or not it.get("hls"):
         raise ValueError("Collaps: нет этой серии")
     # Озвучки - дорожки одного потока: страница включает нужную по номеру (имя дорожки в плейлисте кончается номером)
     audio = it["names"].index(voice) if voice in it["names"] else None
@@ -4041,8 +4162,8 @@ class AnimeHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
 
-        if rel == "/hls.min.js":
-            with open(os.path.join(os.path.dirname(INDEX_FILE), "hls.min.js"), "rb") as f:
+        if rel in ("/hls.min.js", "/dash.all.min.js"):
+            with open(os.path.join(os.path.dirname(INDEX_FILE), rel[1:]), "rb") as f:
                 body, packed = self._pack(f.read())
             self.send_response(200)
             if packed:
@@ -4063,6 +4184,22 @@ class AnimeHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "max-age=604800")
             self.end_headers()
             self.wfile.write(body)
+            return
+
+        if rel.startswith("/api/proxyd/"):
+            # /api/proxyd/<p>/<s>/<хвост>?<запрос>: подписан префикс, хвост и запрос дописывает плеер DASH
+            parts = rel[len("/api/proxyd/"):].split("/", 2)
+            info = verify_proxy_params(parts[0], parts[1]) if len(parts) == 3 else None
+            tail = urllib.parse.unquote(parts[2]) if len(parts) == 3 else ""
+            # Только подпись префикса и только вглубь его папки: без "..", обратных слэшей и абсолютного пути
+            if info and (info.get("d") != 1 or not str(info.get("u", "")).endswith("/") or tail.startswith("/") or "\\" in tail
+                         or ".." in tail.split("/")):
+                info = None
+            if not info:
+                self._send_json({"error": "invalid signature"}, 403)
+                return
+            q = urllib.parse.urlsplit(self.path).query
+            self._handle_proxy(info["u"] + parts[2] + ("?" + q if q else ""), info.get("h") or {}, info.get("v") or "nl")
             return
 
         if rel == "/api/proxy":
@@ -4640,6 +4777,20 @@ class AnimeHandler(BaseHTTPRequestHandler):
                 "mpegurl" in ct.lower()
                 or urllib.parse.urlsplit(final_url).path.lower().endswith(".m3u8")
             )
+            is_mpd = "dash+xml" in ct.lower() or urllib.parse.urlsplit(final_url).path.lower().endswith(".mpd")
+            if is_mpd and 200 <= resp.status < 300:
+                raw = resp.read()
+                if (resp.getheader("Content-Encoding") or "").lower() == "gzip":
+                    raw = gzip.decompress(raw)
+                rewritten = rewrite_mpd(raw.decode("utf-8", errors="replace"), final_url, extra_headers, via).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/dash+xml; charset=utf-8")
+                self.send_header("Content-Length", str(len(rewritten)))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                sent = True
+                self.wfile.write(rewritten)
+                return
             if is_m3u8 and 200 <= resp.status < 300:
                 raw = resp.read()
                 ce = (resp.getheader("Content-Encoding") or "").lower()
