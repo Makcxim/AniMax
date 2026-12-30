@@ -4406,7 +4406,12 @@ async function tryCandidate(idx, token){
       document.getElementById('selPlayer').value = 'hls';
     }
 
-    if(!state.skips.length && state.anime.mal_id){
+    // У источника нет опенинга или эндинга (Kodik часто отдаёт только эндинг) - недостающее из AniSkip
+    // Ответ AniSkip хранится на серию: следующий источник той же серии берёт его, а не спрашивает заново
+    const skipKey = state.anime.id + ':' + state.curEp;
+    if(state.aniSkip?.key === skipKey && state.aniSkip.skips) mergeAniSkip(state.aniSkip.skips);
+    else if(state.anime.mal_id && aniSkipMissing() && state.aniSkip?.key !== skipKey){
+      state.aniSkip = { key: skipKey, skips: null };
       fetchAniSkip(state.anime.mal_id, state.curEp, token);
     }
 
@@ -4478,13 +4483,22 @@ async function fetchAniSkip(malId, ep, token){
       if(state.streamEp === String(ep)) dur = Math.round(videoEl.duration || 0);
       if(!dur) await new Promise(r => setTimeout(r, 250));
     }
-    if(!dur) return;
+    const key = state.anime?.id + ':' + ep;
+    if(!dur || !aniSkipMissing()){ if(state.aniSkip?.key === key && !state.aniSkip.skips) state.aniSkip = null; return; }  // не спросили - следующий источник спросит
     const res = await apiFetch(`/skip?mal_id=${encodeURIComponent(malId)}&ep=${encodeURIComponent(ep)}&duration=${dur}`);
-    if(token === state.playToken && res.skips && res.skips.length && String(state.curEp) === String(ep)){
-      state.skips = res.skips;
-      renderSkipMarkers();
-    }
-  }catch{}
+    if(state.aniSkip?.key === key) state.aniSkip.skips = res.skips || [];
+    if(token === state.playToken && String(state.curEp) === String(ep)) mergeAniSkip(res.skips || []);
+  }catch{ if(state.aniSkip && !state.aniSkip.skips) state.aniSkip = null; }
+}
+const aniSkipMissing = () => !['op', 'ed'].every(t => state.skips.some(x => x.type === t));
+// Берём только отрезки, которые не пересекаются с отметками источника: у Kodik опенинг после длинного вступления помечен
+// как эндинг, по типу его не сравнить
+function mergeAniSkip(list){
+  const cross = x => state.skips.some(y => Number(x.start) < Number(y.end) && Number(y.start) < Number(x.end));
+  const add = list.filter(x => !cross(x));
+  if(!add.length) return;
+  state.skips = [...state.skips, ...add];
+  renderSkipMarkers();
 }
 
 function populateQualities(){
@@ -4650,6 +4664,7 @@ function noteFragSpeed(frag, hls){
 }
 
 function stopPlayback(){
+  state.lastPlayPos = null;  // прыжок от места прошлой серии - не перемотка
   saveProgress(false);
   // load() сбрасывает скорость и выкидывает поставленные в очередь события плеера - в комнату это не уходит
   if(typeof roomQuiet !== 'undefined'){
@@ -4826,6 +4841,7 @@ function tryRouteIndex(st, chain, idx, token){
       if(i >= 0 && hls.audioTrack !== i) hls.audioTrack = i;
     });
     hls.on(Hls.Events.FRAG_LOADED, (_, d) => { state.reconnectTry = 0; noteFragSpeed(d.frag, hls); });
+    hls.on(Hls.Events.ERROR, markHlsJump);
     // Какой кусок качается сейчас: по его байтам видно, что медленная загрузка идёт, а не зависла
     hls.on(Hls.Events.FRAG_LOADING, (_, d) => { state.loadingFrag = d.frag; });
     // Продолжение с истории или перемотка попадает на 0,1-0,3 с раньше загруженного куска: на паузе плеер так и
@@ -5209,10 +5225,11 @@ function previewWarmStep(){
   previewWarmTimer = null;
   const dur = videoEl.duration || 0;
   if(!dur || cp.previewFailed || cp.hoveringTimeline || document.hidden) return schedulePreviewWarm(4000);
-  const b = videoEl.buffered;
-  const ahead = b.length ? b.end(b.length - 1) - videoEl.currentTime : 0;
-  if(ahead < 60 && !videoEl.paused) return schedulePreviewWarm(4000);
-  for(const step of [60, 20, PREVIEW_STEP]){
+  const ahead = roomAhead();
+  // Прогрев качает поток 360p параллельно основному: только раз в минуту шкалы и когда основное видео загружено на 2 минуты
+  // вперёд. Раньше он шёл и по 20 и 5 с - почти вся серия ещё раз в 360p (жалоба 29.12: "вместе с 720 грузит 360")
+  if(ahead < 120) return schedulePreviewWarm(8000);
+  for(const step of [60]){
     for(let t = step / 2; t < dur; t += step){
       if(!previewCache.has(previewBucket(t))){
         ensurePreviewVideo();
@@ -5614,8 +5631,9 @@ function nowPlaying(){
   const seek = t => { state.userActAt = Date.now(); videoEl.currentTime = Math.max(0, Math.min(videoEl.duration, t)); };  // действие человека: в комнате перемотает у всех
   const idx = state.episodes.findIndex(e => String(e) === String(state.curEp));
   const on = (name, fn) => { try{ ms.setActionHandler(name, fn); }catch{} };  // не все кнопки есть в каждом браузере
-  on('play', () => videoEl.play().catch(() => {}));
-  on('pause', () => videoEl.pause());
+  // Кнопки картинки в картинке (Chrome) и системной карточки - действие человека: в комнате уходят всем
+  on('play', () => { state.userActAt = Date.now(); videoEl.play().catch(() => {}); });
+  on('pause', () => { state.userActAt = state.mediaActAt = Date.now(); videoEl.pause(); });
   on('seekto', d => seek(d.seekTime));
   on('seekbackward', d => seek(videoEl.currentTime - (d.seekOffset || 10)));
   on('seekforward', d => seek(videoEl.currentTime + (d.seekOffset || 10)));
@@ -5638,7 +5656,7 @@ function startProgressSaver(){
 }
 // Позиция пишется раз в 10 с, а ещё на паузе и при уходе со страницы: короткий просмотр тоже попадает в "Продолжить".
 // progressDirty - после прошлой записи видео шло: открыть серию и не смотреть - не просмотр
-videoEl.addEventListener('timeupdate', () => { if(!videoEl.paused && !videoEl.seeking){ state.progressDirty = true; state.playedEp = state.anime?.id + ':' + state.streamEp; } });
+videoEl.addEventListener('timeupdate', () => { if(!videoEl.seeking) state.lastPlayPos = videoEl.currentTime; if(!videoEl.paused && !videoEl.seeking){ state.progressDirty = true; state.playedEp = state.anime?.id + ':' + state.streamEp; } });
 // Перемотка на паузе - тоже новое место, если эту серию уже смотрели
 videoEl.addEventListener('seeked', () => { if(state.streamEp && state.playedEp === state.anime?.id + ':' + state.streamEp) state.progressDirty = true; });
 videoEl.addEventListener('pause', () => saveProgress(false));
@@ -6660,14 +6678,23 @@ videoEl.addEventListener('play', () => {
   roomSend('play', roomPlaybackFields());
 });
 document.addEventListener('freeze', () => { state.roomFrozeAt = Date.now(); });
+document.addEventListener('visibilitychange', () => { if(document.hidden) state.hiddenAt = Date.now(); });
+// Прыжок hls.js через дыру в буфере - не перемотка человека, даже если дыра в несколько секунд
+const markHlsJump = (_, d) => { if(d && /bufferSeekOverHole|bufferNudgeOnStall/.test(d.details)) state.hlsJumpAt = Date.now(); };
 videoEl.addEventListener('pause', () => {
   if(quietTake('pause') || !roomActive() || videoEl.ended) return;
-  const at = Date.now(), pos = videoEl.currentTime;
+  const at = Date.now(), pos = videoEl.currentTime, wasHidden = document.hidden;
   state.roomMyPauseAt = at;
   // Отправка с задержкой: если вкладку в это время свернули или заморозили, это не настоящая пауза
   const timer = state.roomPauseTimer = setTimeout(() => {
     if(state.roomPauseTimer === timer) state.roomPauseTimer = null;
-    if(!state.room || document.hidden || (state.roomFrozeAt || 0) >= at - 100 || Date.now() - at > 3000) return;
+    // Вкладка была скрыта в момент паузы: паузу сам ставит браузер (сворачивание, звонок, наушники), человек - кнопкой картинки
+    // в картинке Chrome или медиаклавишей, они идут через медиа-сессию (раньше терялись и они). Firefox шлёт кнопку картинки
+    // в картинке прямо в видео - у него пауза в давно скрытой вкладке считается человеческой, как было
+    const ffPip = !('requestPictureInPicture' in videoEl);
+    const byBrowser = wasHidden && at - (state.mediaActAt || 0) > 1500 && !(ffPip && at - (state.hiddenAt || 0) > 1500);
+    if(!state.room || byBrowser || (state.roomFrozeAt || 0) >= at - 100 || Date.now() - at > 3000) return;
+    if(state.mediaActAt && at - state.mediaActAt <= 1500) state.mediaActAt = 0;  // метка кнопки - на одну паузу
     if(!videoEl.paused) return;
     state.roomActAt = Date.now();
     state.room.waitNote = ''; state.room.autoPaused = null;
@@ -6683,7 +6710,10 @@ videoEl.addEventListener('seeking', () => {
   if(quietTake('seeked') || !roomActive()) return;
   // Перемотки плеера (hls.js перепрыгнул щель, подтолкнул) не становятся общей позицией - только по действию человека.
   // На паузе hls.js щели не прыгает, а свои сдвиги тихие: перемотку с медиаклавиш и системного плеера шлём
-  if(!videoEl.paused && Date.now() - (state.userActAt || 0) > 1500) return;
+  // Без клика по странице перемотка - это кнопки картинки в картинке Firefox (шлёт их прямо в видео, мимо страницы и медиа-
+  // сессии): сам прыжок от прошлого места на 3 с и больше и не прыжок hls.js через дыру. Сдвиги hls.js - доли секунды
+  const leap = Math.abs(videoEl.currentTime - (state.lastPlayPos ?? videoEl.currentTime)), hlsJump = Date.now() - (state.hlsJumpAt || 0) < 1500;
+  if(!videoEl.paused && (hlsJump || (Date.now() - (state.userActAt || 0) > 1500 && leap < 3))) return;
   if(state.room.state && Math.abs(videoEl.currentTime - roomExpectedPosition()) < 1) return;
   state.roomActAt = Date.now();
   roomLocalState({ position: videoEl.currentTime });

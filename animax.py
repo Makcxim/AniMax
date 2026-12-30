@@ -1312,6 +1312,10 @@ A365 = "https://smotret-anime.app"
 
 
 def anime365_find(meta):
+    # Anime365 показывает видео только по подписке: на странице плеера "Для просмотра видео нужно купить подписку" (150 руб/мес),
+    # прямых ссылок без входа нет (data-sources пустой). Проверено 30.12 на "Монологе фармацевта", StudioBand 1080p.
+    # Источник виден красным с причиной, а не выбирается и не падает в комнате "все источники недоступны"
+    raise ValueError("только по платной подписке Anime365")
     data, _, _ = fetch_json(f"{A365}/api/series?myAnimeListId={urllib.parse.quote(str(meta['mal_id']))}&fields=id,episodes")
     items = data.get("data") or []
     if not items:

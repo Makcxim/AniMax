@@ -1267,6 +1267,27 @@ async function runCase(c) {
   return res;
 }
 
+def(115, 'картинка в картинке: пауза из медиа-сессии при скрытой вкладке, пауза браузера не уходит, перемотка +10 с без клика', async () => {
+  const sc = await scene(['B', 'C']); const { A, B, C } = sc;
+  const hide = (X, on) => X.ev(`Object.defineProperty(document,'hidden',{configurable:true,get:()=>${on}}); Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>'${on ? 'hidden' : 'visible'}'}); document.dispatchEvent(new Event('visibilitychange')); 1`);
+  const playing = async () => (await A.ev('videoEl.paused')) === false && (await C.ev('videoEl.paused')) === false;
+  // Браузер ставит паузу в скрытой вкладке (сворачивание, звонок) - в комнату не уходит, ни сразу, ни через 3 с
+  await hide(B, true); await B.ev('state.userActAt = 0; videoEl.pause(); 1'); await sleep(2500); const auto1 = await playing();
+  await B.ev('videoEl.play().catch(()=>{}); 1'); await sleep(3000);
+  await B.ev('state.userActAt = 0; videoEl.pause(); 1'); await sleep(2500); const auto2 = await playing();
+  await B.ev('videoEl.play().catch(()=>{}); 1'); await sleep(3000);
+  // Кнопка паузы картинки в картинке Chrome идёт через медиа-сессию - настоящая пауза
+  const t0 = Date.now(); await B.ev('state.userActAt = state.mediaActAt = Date.now(); videoEl.pause(); 1'); const lat = {};
+  await Promise.all([A, C].map(async (X) => { while (Date.now() - t0 < 6000) { if ((await X.ev('videoEl.paused')) === true) { lat[X.name] = Date.now() - t0; return; } await sleep(50); } }));
+  await B.ev('state.userActAt = state.mediaActAt = Date.now(); videoEl.play().catch(()=>{}); 1'); await sleep(4000); const resumed = await playing();
+  // Перемотка +10 с кнопкой картинки в картинке Firefox: прямо в видео, без клика по странице
+  const target = Number(await B.ev('videoEl.currentTime')) + 10;
+  await B.ev(`state.userActAt = 0; videoEl.currentTime = ${target}; 1`); await sleep(4000);
+  await hide(B, false); const d = await delta([A, B, C]);
+  return V(`пауза браузера не ушла: сразу ${auto1}, через 3 с ${auto2}; пауза из медиа-сессии у A за ${lat.A ? sec(lat.A) : 'нет'} с, C ${lat.C ? sec(lat.C) : 'нет'} с; play снова у всех: ${resumed}; после +10 с позиции ${d.pos.map((p) => fx(p, 1)).join('/')} (цель ${fx(target, 1)}), Δ ${fx(d.d)} с`,
+    [['пауза браузера сразу не ушла', auto1], ['пауза браузера через 3 с не ушла', auto2], ['пауза A<2', lat.A < 2000], ['пауза C<2', lat.C < 2000], ['play у всех', resumed], ['все перемотаны', d.pos.every((p) => Number(p) > target - 2)], ['Δ<1.5', d.d < 1.5]]);
+});
+
 const results = [];
 function cleanupAll() { killServer(); }
 process.on('exit', cleanupAll);
