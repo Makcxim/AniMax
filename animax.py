@@ -1249,6 +1249,8 @@ def anilibria_src_stream(ref, ep, voice):
 
 # AnimeGO (плеер Aniboom)
 
+AB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+
 def _animego(proxy):
     from anime_parsers_ru.parser_animego import AnimegoParser
     return AnimegoParser(mirror="animego.me")
@@ -1259,9 +1261,22 @@ def animego_find(meta):
 
     def run(proxy):
         p = _animego(proxy)
-        found = p.search(meta.get("russian") or meta.get("name"))
-        names = {_norm(meta.get("russian")), _norm(meta.get("name"))}
-        pick = next((x for x in found if _norm(x.get("title")) in names or _norm(x.get("original_title")) in names), None)
+        names = {_norm(meta.get("russian")), _norm(meta.get("name")), _norm(meta.get("english"))} - {""}
+        # Полное русское название поиск AnimeGO часто не находит ("Моя геройская академия: Финал"), короткое - находит
+        queries = list(dict.fromkeys(q for q in (meta.get("russian"), meta.get("name"), (meta.get("russian") or "").split(":")[0].strip()) if q))
+        pick, errs = None, []
+        for q in queries:
+            try:
+                found = p.search(q)
+            except Exception as e:
+                errs.append(e)  # "ничего не нашлось" - пробуем следующее название
+                continue
+            pick = next((x for x in found if _norm(x.get("title")) in names or _norm(x.get("original_title")) in names), None)
+            if pick:
+                break
+        bad = [e for e in errs if type(e).__name__ != "NoResults"]
+        if not pick and bad:
+            raise bad[-1]  # сайт не ответил (из НЛ он отдаёт 500, бывают таймауты) - пусть lib_call попробует другой выход
         if not pick:
             return None
         info = p.get_voices(pick["id"], 1)
@@ -1302,6 +1317,20 @@ def animego_src_stream(ref, ep, voice):
     params = json.loads(_html.unescape(m.group(1)))
     hdrs = {"Referer": "https://aniboom.one/", "Origin": "https://aniboom.one"}
     hls = json.loads(params["hls"])["src"] if params.get("hls") else None
+    if not hls and params.get("sourceEndpoint"):
+        # С 2025 года ссылок в странице нет: их отдаёт POST {} на sourceEndpoint (исследование 30.12)
+        ep_url = urllib.parse.urljoin(embed, params["sourceEndpoint"])
+        for via in get_route_order_for_domain("aniboom.one"):
+            sp = SOCKS_PROXIES[via]
+            try:
+                r = _requests.post(ep_url, json={}, timeout=20, proxies={"https": f"socks5h://{sp[0]}:{sp[1]}"} if sp else None,
+                                   headers={"User-Agent": AB_UA, "Referer": embed, "Origin": "https://aniboom.one", "Content-Type": "application/json"})
+                hls = ((r.json() or {}).get("hls") or {}).get("src") if r.ok else None
+            except Exception:
+                hls = None
+            if hls:
+                remember_route_for_domain("aniboom.one", via)
+                break
     streams = [{"quality": "auto", "hls": True, "urls": make_all_routes(hls, hdrs), "subtitle": None}] if hls else []
     return {"streams": streams, "skips": [], "iframe": embed}
 
@@ -1391,17 +1420,14 @@ def cvh_find(meta):
         voices.setdefault(key, set()).add(str(i["episode"]))
         kinds[key] = "subtitles" if "убтитр" in kind.lower() else "voice"
     order = sorted(voices, key=lambda k: -len(voices[k]))
-    # default - озвучка, которую страница возьмёт сама (первая в списке): если в этой серии её нет, берётся другая того же типа
-    return {"ref": {"eps": eps, "default": order[0], "kinds": kinds},
+    return {"ref": {"eps": eps, "kinds": kinds},
             "voices": [{"id": k, "title": k, "type": kinds[k], "episodes": len(voices[k])} for k in order], "episodes": sorted(eps, key=int)}
 
 
 def cvh_src_stream(ref, ep, voice):
     eps = ref["eps"].get(str(ep)) or {}
-    vk = eps.get(voice) if voice else next(iter(eps.values()), None)
-    if not vk and voice == ref["default"]:
-        # Озвучку выбрала сама страница, а в этой серии её нет - другая того же типа. Выбранную человеком молча не подменяем
-        vk = next((v for k, v in eps.items() if ref["kinds"].get(k) == ref["kinds"].get(voice)), None)
+    # Пустая озвучка - страница выбрала сама, а этой в серии нет: любая, но озвучка раньше субтитров
+    vk = eps.get(voice) if voice else next((v for k, v in eps.items() if ref["kinds"].get(k) != "subtitles"), next(iter(eps.values()), None))
     if not vk:
         raise ValueError("нет этой серии в этой озвучке")
     src = cvh_get(f"/video/{urllib.parse.quote(vk)}").get("sources") or {}
@@ -1413,6 +1439,199 @@ def cvh_src_stream(ref, ep, voice):
     if not streams:
         raise ValueError("CDNVideoHub не отдал видео")
     return {"streams": streams, "skips": [], "iframe": None}
+
+
+# Veoveo (плеер из агрегатора Kinobox): HLS H.264 до 1080p, все озвучки - дорожками одного потока, есть и лицензионные тайтлы
+# ("Монолог фармацевта"). Цепочка (исследование 30.12): номер Кинопоиска из YummyAnime -> fbphdplay.top/api/players (Referer
+# kinobox.tv) -> iframe Veoveo с публичным токеном площадки -> из страницы window.REQUEST_HEADERS -> список серий balancer-api ->
+# m3u8. Ссылки не привязаны к IP, живут несколько часов. Токен и домены пиратского балансера могут смениться без предупреждения
+
+VEO_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"}
+VEO_HLS_HEADERS = {**VEO_UA, "Referer": "https://kurolesya.link/"}
+_veo_cache = {}
+
+
+def _veo_cached(key, ttl, fn):
+    hit = _veo_cache.get(key)
+    if hit and hit[1] > time.time():
+        return hit[0]
+    val = fn()
+    _veo_cache[key] = (val, time.time() + ttl)
+    return val
+
+
+def kp_by_shiki(shiki_id: str) -> str:
+    def get():
+        data, _, _ = fetch_json(f"{YUMMY_BASE}/anime?shikimori_ids={urllib.parse.quote(str(shiki_id))}", headers=VEO_UA)
+        for a in data.get("response") or []:
+            r = a.get("remote_ids") or {}
+            if str(r.get("shikimori_id")) == str(shiki_id) and r.get("kp_id"):
+                return str(r["kp_id"])
+        return ""
+    return _veo_cached("kp:" + str(shiki_id), 86400, get)
+
+
+def veo_episodes(kp: str) -> list:
+    """Все серии Veoveo по номеру Кинопоиска (ссылки свежие на 15 минут)."""
+    def get():
+        players, _, _ = fetch_json(f"https://fbphdplay.top/api/players?kinopoisk={urllib.parse.quote(kp)}", headers={**VEO_UA, "Referer": "https://kinobox.tv/"})
+        veo = next((p for p in players.get("data") or [] if str(p.get("type")).lower() == "veoveo" and p.get("iframeUrl")), None)
+        if not veo:
+            return []
+        page, _, _ = fetch_text(veo["iframeUrl"], headers={**VEO_UA, "Referer": "https://kinobox.tv/"})
+        m = re.search(r"REQUEST_HEADERS\s*=\s*(\{.*?\})\s*;", page, re.S)
+        mid = re.search(r"movie_id=(\d+)", veo["iframeUrl"])
+        if not m or not mid:
+            raise ValueError("Veoveo поменял страницу плеера")
+        hdrs = {**VEO_UA, **json.loads(m.group(1)), "Referer": veo["iframeUrl"]}
+        eps, _, _ = fetch_json(f"https://kurolesya.link/balancer-api/proxy/playlists/catalog-api/episodes?content-id={mid.group(1)}", headers=hdrs)
+        return eps if isinstance(eps, list) else []
+    return _veo_cached("veo:" + kp, 900, get)
+
+
+def _veo_season(meta, counts: dict, kp: str):
+    """Какой сезон Veoveo - это аниме Shikimori. None - сквозная нумерация по всем сезонам: на Shikimori у этой записи Кинопоиска
+    одна TV-часть, а сезонов у Veoveo много (One Piece). Иначе номер - сколько TV-частей той же записи Кинопоиска вышло раньше
+    (спин-оффы со своим номером, вроде "Вигилантов", и части без номера не считаются), проверенный числом серий. Ошибки Shikimori
+    и YummyAnime не глушатся: источник честно не ответит и спросится снова, а не запомнит не тот сезон на 3 часа."""
+    seasons = sorted(counts)
+    if len(seasons) <= 1:
+        return seasons[0] if seasons else 1
+    nodes = shiki_get(f"/api/animes/{urllib.parse.quote(str(meta['id']))}/franchise", 6 * 3600).get("nodes") or []
+    tv = sorted([n for n in nodes if n.get("kind") in ("TV Сериал", "ONA")], key=lambda n: n.get("date") or 9e12)
+    ids = [str(n.get("id")) for n in tv if str(n.get("id")) == str(meta["id"]) or kp_by_shiki(str(n.get("id"))) == kp]
+    if len(ids) <= 1:
+        # Один сезон содержит весь сериал, а остальные - те же серии по аркам (One Piece: 1-й сезон 1172 серии) - берём его
+        big = max(seasons, key=lambda x: counts[x])
+        return big if counts[big] * 2 >= sum(counts.values()) else None
+    want, aired = int(meta.get("episodes_total") or 0), int(meta.get("episodes_aired") or 0)
+    fits = lambda n: any(w and abs(n - w) <= 1 for w in (want, aired))
+    idx = ids.index(str(meta["id"])) + 1 if str(meta["id"]) in ids else 0
+    # Онгоинг: у Veoveo может быть меньше вышедших серий, чем у Shikimori, - это всё ещё тот сезон, если не больше плана
+    ongoing_ok = lambda n: bool(want) and aired < want and 0 < n <= want + 1
+    if idx in counts and (not (want or aired) or fits(counts[idx]) or ongoing_ok(counts[idx])):
+        return idx
+    same = [x for x in seasons if fits(counts[x])]
+    if same:
+        return min(same, key=lambda x: abs(x - idx))
+    if idx in counts:
+        return idx
+    raise ValueError("не понял, какой это сезон у Veoveo")
+
+
+def _veo_rows(eps: list, season):
+    """[(номер серии для страницы, серия)]: в сезоне - номер серии, сквозная - со смещением прошлых сезонов (пропуски не сдвигают)."""
+    key = lambda e: ((e.get("season") or {}).get("order") or 1, e.get("order") or 0)
+    rows = sorted(eps, key=key)
+    if season is not None:
+        return [(str(e.get("order")), e) for e in rows if key(e)[0] == season]
+    # Номера у источника уже сквозные и без повторов (One Piece: 2-й сезон с 62-й серии) - берём их; иначе по порядку
+    orders = [e.get("order") or 0 for e in rows]
+    if len(set(orders)) == len(orders) and all(orders):
+        return [(str(n), e) for n, e in zip(orders, rows)]
+    return [(str(i + 1), e) for i, e in enumerate(rows)]
+
+
+def _veo_variants(row) -> list:
+    """[(название варианта, m3u8)] серии; вариант parsed.json (часть серий One Piece) раскрывается в его ссылки."""
+    out = []
+    for v in row.get("episodeVariants") or []:
+        fp = v.get("filepath") or ""
+        if ".m3u8" in fp:
+            out.append((v.get("title") or "", fp))
+        elif "parsed.json" in fp:
+            try:
+                data, _, _ = fetch_json(fp, headers=VEO_HLS_HEADERS, timeout=15)
+                out += [(v.get("title") or "", x["link"]) for x in data.get("sources") or [] if x.get("link")]
+            except Exception as e:
+                print("Veoveo parsed.json:", repr(e)[:120], flush=True)
+    return out
+
+
+def _veo_voice(name: str) -> str:
+    """"02. Многоголосый. AniLibria (RUS)" -> "AniLibria"; "05. Оригинал (JPN)" -> "Оригинал (JPN)"."""
+    name = re.sub(r"^\d+\.\s*", "", name or "").strip()
+    if name.startswith("Оригинал"):
+        return name
+    name = re.sub(r"\s*\([A-Z]{3}\)$", "", name)
+    # Отрезается только тип перед студией ("Многоголосый. ", "Дубляж. "): точку в названии студии (AniLibria.TV) не трогаем
+    m = re.match(r"^([А-Яа-яЁё ]*(?:голосый|дубляж|закадровый|субтитры)[А-Яа-яЁё ]*)\.\s*(.+)$", name, re.I)
+    return m.group(2).strip() if m else name
+
+
+def _veo_master_voices(url: str) -> list:
+    text, _, _ = fetch_text(url, headers=VEO_HLS_HEADERS, timeout=15)
+    out = []
+    for name in re.findall(r'#EXT-X-MEDIA:TYPE=AUDIO[^\n]*?NAME="([^"]+)"', text):
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def veo_find(meta):
+    kp = kp_by_shiki(meta["id"])
+    if not kp:
+        return None
+    eps = veo_episodes(kp)
+    if not eps:
+        return None
+    counts = {}
+    for e in eps:
+        k = (e.get("season") or {}).get("order") or 1
+        counts[k] = counts.get(k, 0) + 1
+    season = _veo_season(meta, counts, kp)
+    pairs = _veo_rows(eps, season)
+    order = [n for n, _ in pairs]
+    variants = _veo_variants(pairs[0][1]) if pairs else []
+    if not variants:
+        return None
+    # Озвучки - дорожки мастер-плейлиста; дорожек без имени нет смысла показывать - тогда название варианта
+    voices, alive, last_err = [], 0, None
+    for title, url in variants[:3]:
+        try:
+            raw = _veo_master_voices(url)
+            alive += 1
+        except Exception as e:
+            last_err = e
+            continue  # один мёртвый вариант не делает источник красным
+        names = [_veo_voice(n) for n in raw if not re.match(r"^(\d+\.\s*)?(Track \d+|\(Undetermined\).*)$", n)]
+        voices += names or ([title] if title and title != "Default" else [])
+    if not alive:
+        raise last_err  # не ответил ни один: ошибка на 20 с, а не выдуманная озвучка на 3 часа
+    voices = list(dict.fromkeys(voices or ["Veoveo"]))
+    return {"ref": {"kp": kp, "season": season}, "voices": [{"id": v, "title": v, "type": "voice", "episodes": len(order)} for v in dict.fromkeys(voices)],
+            "episodes": order}
+
+
+def veo_src_stream(ref, ep, voice, retry=True):
+    row = next((e for n, e in _veo_rows(veo_episodes(ref["kp"]), ref["season"]) if n == str(ep)), None)
+    if not row:
+        raise ValueError("нет этой серии")
+    # Вариантов серии бывает несколько (разные наборы дорожек): берём тот, где есть выбранная озвучка
+    variants = _veo_variants(row)
+    if not variants and retry:
+        _veo_cache.pop("veo:" + ref["kp"], None)  # протух parsed.json - список серий заново
+        return veo_src_stream(ref, ep, voice, retry=False)
+    if not variants:
+        raise ValueError("Veoveo не отдал поток этой серии")
+    dead = 0
+    for title, url in variants:
+        try:
+            names = _veo_master_voices(url)
+        except Exception:
+            dead += 1
+            continue
+        hit = next((n for n in names if _veo_voice(n) == voice), None)
+        if hit or not voice or title == voice or voice == "Veoveo":
+            return {"streams": [{"quality": "Авто", "hls": True, "urls": make_all_routes(url, VEO_HLS_HEADERS), "audio": None, "audio_name": hit}],
+                    "skips": [], "iframe": None}
+    if dead == len(variants) and retry:
+        # Все ссылки серии мертвы - протухли раньше кэша: список серий заново и ещё одна попытка
+        _veo_cache.pop("veo:" + ref["kp"], None)
+        return veo_src_stream(ref, ep, voice, retry=False)
+    if dead == len(variants):
+        raise ValueError("Veoveo не отдал поток этой серии")
+    raise ValueError("нет этой озвучки в этой серии")
 
 
 # HiAnime (как в ani-cli 5.1, плеер ZokoAnime находит серию по MAL id)
@@ -1488,6 +1707,7 @@ SOURCES = {
     "animego": ("AnimeGO (Aniboom)", "ru", animego_find, animego_src_stream),
     "anime365": ("Anime365", "ru", anime365_find, anime365_src_stream),
     "cvh": ("CDNVideoHub (до 1080p)", "ru", cvh_find, cvh_src_stream),
+    "veoveo": ("Veoveo (до 1080p)", "ru", veo_find, veo_src_stream),
     "hianime": ("HiAnime", "en", hianime_find, hianime_src_stream),
     "miruro": ("Miruro", "en", miruro_find, miruro_src_stream),
 }
@@ -1528,11 +1748,18 @@ def watch_source(src: str, shiki_id: str) -> dict:
     return {"id": src, "title": title, "lang": lang, "voices": found["voices"], "episodes": found["episodes"]}
 
 
-def watch_stream(src: str, shiki_id: str, ep: str, voice: str) -> dict:
+def watch_stream(src: str, shiki_id: str, ep: str, voice: str, auto: bool = False) -> dict:
     res = watch_source(src, shiki_id)
     if "error" in res:
         raise ValueError(res["error"])
-    return sources_for(shiki_id)[src][3](_found_cache[(src, shiki_id)][0]["ref"], ep, voice)
+    fn, ref = sources_for(shiki_id)[src][3], _found_cache[(src, shiki_id)][0]["ref"]
+    try:
+        return fn(ref, ep, voice)
+    except ValueError as e:
+        # Озвучку выбрала сама страница (auto), а в этой серии её нет - любая дорожка серии. Выбранную человеком не подменяем
+        if auto and voice and src in ("cvh", "veoveo") and "озвучк" in str(e):
+            return fn(ref, ep, "")
+        raise
 
 
 def watch_report(src: str, ok: bool) -> None:
@@ -4101,7 +4328,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
             if src not in sources_for(shiki_id):
                 self._send_json({"error": "unknown source"}, 404)
                 return
-            self._send_json(watch_stream(src, shiki_id, ep, voice))
+            self._send_json(watch_stream(src, shiki_id, ep, voice, (qs.get("auto") or [""])[0] == "1"))
             return
 
         if rel == "/api/sources/kodik/translations":

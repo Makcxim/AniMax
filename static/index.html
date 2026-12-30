@@ -3985,7 +3985,8 @@ async function loadAllSources(animeId, startEp){
       if(state.playedFor === token){
         // Серия уже запущена (сама или нажатием): поздний источник только запасной. Кандидаты кончились - пробуем его сразу
         if(state.sourcePref === 'auto' && !late.error && sourceHasEp(late, state.curEp) && !state.autoCandidates.some(c => c.src === src)){
-          state.autoCandidates.push({ src, voice: matchVoiceForSource(src, state.curEp) || pickDefaultVoice(late) });
+          const m = matchVoiceForSource(src, state.curEp);
+          state.autoCandidates.push({ src, voice: m || pickDefaultVoice(late), auto: !m });
           if(state.waitSource === 'more'){ state.waitSource = false; tryCandidate(state.autoCandidates.length - 1, state.playToken); }
         }
         return;
@@ -4311,13 +4312,13 @@ async function playEpisode(ep, fromOpen=false){
   const candidates = [];
   // В комнате все смотрят один источник и озвучку - их задаёт тот, кто включил серию
   if(state.roomForce && state.sourceData[state.roomForce.src] && !state.sourceData[state.roomForce.src].error){
-    candidates.push({ src: state.roomForce.src, voice: state.roomForce.voice || '' });
+    candidates.push({ src: state.roomForce.src, voice: state.roomForce.voice || '', auto: true });  // ведущий шлёт то, что заработало у него
   }
   if(state.sourcePref !== 'auto'){
     const d = state.sourceData[state.sourcePref];
     if(d && !d.error){
-      const vId = matchVoiceForSource(state.sourcePref, ep) || (d.voices?.[0] ? String(d.voices[0].id) : '');
-      candidates.push({ src: state.sourcePref, voice: vId });
+      const m = matchVoiceForSource(state.sourcePref, ep), vId = m || (d.voices?.[0] ? String(d.voices[0].id) : '');
+      candidates.push({ src: state.sourcePref, voice: vId, auto: !m });  // auto - озвучку выбрала страница, в серии её может не быть
     }
   } else {
     const matched = [];
@@ -4327,7 +4328,7 @@ async function playEpisode(ep, fromOpen=false){
       if(!d || d.loading || d.error || !sourceHasEp(d, ep)) return;
       const vId = matchVoiceForSource(src, ep);
       if(vId !== null && state.voiceKey) matched.push({ src, voice: vId });
-      else fallback.push({ src, voice: pickDefaultVoice(d) });
+      else fallback.push({ src, voice: pickDefaultVoice(d), auto: true });
     });
     const own = c => !state.iframeOnly.has(c.src), found = [...matched, ...fallback];
     candidates.push(...found.filter(own), ...found.filter(c => !own(c)));
@@ -4393,7 +4394,7 @@ async function tryCandidate(idx, token){
   setRouteBadge(`Запрос ${state.sourceTitles[cand.src] || cand.src}...`, 'warn');
 
   try{
-    const res = await fetchStream(cand.src, state.anime.id, state.curEp, cand.voice || '');
+    const res = await fetchStream(cand.src, state.anime.id, state.curEp, cand.voice || '', cand.auto);
     if(token !== state.playToken) return;
     state.streams = res.streams || [];
     state.iframeUrl = res.iframe || null;
@@ -4447,13 +4448,13 @@ async function tryCandidate(idx, token){
 // Ссылки на следующую серию запрашиваются заранее, пока идёт текущая: переключение не ждёт сервер
 // (у Kodik это 3-5 с). Заготовка живёт 20 минут - ссылки источников со временем протухают.
 const streamPrefetch = new Map();
-function streamKey(src, id, ep, voice){ return [src, id, ep, voice].join('|'); }
-function fetchStream(src, id, ep, voice){
-  const key = streamKey(src, id, ep, voice);
+function streamKey(src, id, ep, voice, auto=false){ return [src, id, ep, voice, auto ? 'a' : ''].join('|'); }
+function fetchStream(src, id, ep, voice, auto=false){
+  const key = streamKey(src, id, ep, voice, auto);
   const hit = streamPrefetch.get(key);
   streamPrefetch.delete(key);
   if(hit && Date.now() - hit.at < 20 * 60 * 1000) return hit.promise;
-  return apiFetch(`/watch/stream?src=${encodeURIComponent(src)}&shikimori_id=${encodeURIComponent(id)}&ep=${encodeURIComponent(ep)}&voice=${encodeURIComponent(voice)}`);
+  return apiFetch(`/watch/stream?src=${encodeURIComponent(src)}&shikimori_id=${encodeURIComponent(id)}&ep=${encodeURIComponent(ep)}&voice=${encodeURIComponent(voice)}${auto ? '&auto=1' : ''}`);
 }
 function prefetchNextEpisode(){
   if(!state.anime || !state.activeSource) return;
@@ -4461,9 +4462,9 @@ function prefetchNextEpisode(){
   const next = state.episodes[idx + 1];
   const cand = (state.autoCandidates || [])[state.autoCandidateIdx || 0];
   if(next === undefined || !cand || !sourceHasEp(state.sourceData[cand.src], next)) return;
-  const key = streamKey(cand.src, state.anime.id, String(next), cand.voice || '');
+  const key = streamKey(cand.src, state.anime.id, String(next), cand.voice || '', cand.auto);
   if(streamPrefetch.has(key) || Date.now() - (state.prefetchFailAt || 0) < 30000) return;
-  const promise = apiFetch(`/watch/stream?src=${encodeURIComponent(cand.src)}&shikimori_id=${encodeURIComponent(state.anime.id)}&ep=${encodeURIComponent(next)}&voice=${encodeURIComponent(cand.voice || '')}`);
+  const promise = apiFetch(`/watch/stream?src=${encodeURIComponent(cand.src)}&shikimori_id=${encodeURIComponent(state.anime.id)}&ep=${encodeURIComponent(next)}&voice=${encodeURIComponent(cand.voice || '')}${cand.auto ? '&auto=1' : ''}`);
   promise.catch(() => { streamPrefetch.delete(key); state.prefetchFailAt = Date.now(); });
   streamPrefetch.set(key, { at: Date.now(), promise });
 }
@@ -4563,7 +4564,7 @@ async function preloadNext(){
   const cand = (state.autoCandidates || [])[state.autoCandidateIdx || 0];
   if(!cand) return;
   // Ссылка, взятая в начале серии, к её концу протухает - берём заново, даже если сама предзагрузка выключена
-  const link = streamKey(cand.src, state.anime.id, next, cand.voice || ''), old = streamPrefetch.get(link);
+  const link = streamKey(cand.src, state.anime.id, next, cand.voice || '', cand.auto), old = streamPrefetch.get(link);
   if(old && Date.now() - old.at > 8 * 60 * 1000) streamPrefetch.delete(link);
   prefetchNextEpisode();
   // Видео - когда текущая серия загружена на минуту вперёд или целиком
@@ -4838,8 +4839,9 @@ function tryRouteIndex(st, chain, idx, token){
     hls.attachMedia(v);
     hls.on(Hls.Events.MANIFEST_PARSED, onReady);
     // Collaps: все озвучки - дорожки одного потока, имя дорожки кончается её номером ("rus2"). Включаем выбранную
-    if(st.audio != null) hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_, d) => {
-      const i = d.audioTracks.findIndex(t => (String(t.name).match(/(\d+)$/) || [])[1] === String(st.audio));
+    // Veoveo: дорожка выбирается по имени целиком ("02. Многоголосый. AniLibria (RUS)")
+    if(st.audio != null || st.audio_name) hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_, d) => {
+      const i = st.audio_name ? d.audioTracks.findIndex(t => t.name === st.audio_name) : d.audioTracks.findIndex(t => (String(t.name).match(/(\d+)$/) || [])[1] === String(st.audio));
       if(i >= 0 && hls.audioTrack !== i) hls.audioTrack = i;
     });
     hls.on(Hls.Events.FRAG_LOADED, (_, d) => { state.reconnectTry = 0; noteFragSpeed(d.frag, hls); });
@@ -4881,7 +4883,7 @@ function reconnectStream(token){
     if(cand && state.reconnectTry >= 2){
       state.reconnectFetching = true;  // пока идёт запрос, второе переподключение не начинается
       try{
-        const res = await fetchStream(cand.src, state.anime.id, state.curEp, cand.voice || '');
+        const res = await fetchStream(cand.src, state.anime.id, state.curEp, cand.voice || '', cand.auto);
         if(token !== state.playToken) return;
         if(res.streams?.length){ state.streams = res.streams; populateQualities(); }
       }catch{}finally{ state.reconnectFetching = false; }
