@@ -1355,6 +1355,66 @@ def anime365_src_stream(ref, ep, voice):
     return {"streams": [], "skips": [], "iframe": pick.get("embedUrl")}
 
 
+# CDNVideoHub (плеер "CVH" у YummyAnime): видео лежат в VK/OK, MP4 до 1080p почти у всех озвучек, бесплатно.
+# Каталог по MAL id; лицензионные тайтлы (например "Монолог фармацевта") он не отдаёт. Без Origin сайта-партнёра API отвечает
+# forbidden, pub=745 - номер YummyAnime. Ссылки на видео привязаны к адресу, с которого их запросили (srcIp), и к браузерному
+# User-Agent: и запрос, и само видео идут через один выход сервера, напрямую из браузера не играет
+
+CVH_API = "https://plapi.cdnvideohub.com/api/v1/player/sv"
+CVH_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"}
+CVH_HEADERS = {**CVH_UA, "Origin": "https://ru.yummyani.me", "Referer": "https://ru.yummyani.me/", "Accept": "application/json"}
+CVH_VIA = CONFIG.get("cvh_exit") or ROUTE_ORDER[0]  # выход, через который и запрос, и видео (config.json "cvh_exit")
+CVH_QUALITIES = (("mpeg2kUrl", "1440p"), ("mpegQhdUrl", "1440p"), ("mpegFullHdUrl", "1080p"), ("mpegHighUrl", "720p"),
+                 ("mpegMediumUrl", "480p"), ("mpegLowUrl", "360p"))
+
+
+def cvh_get(path: str):
+    data, _, _ = fetch_json(CVH_API + path, headers=CVH_HEADERS, via=CVH_VIA if CVH_VIA in SOCKS_PROXIES else None, timeout=15)
+    return data
+
+
+def cvh_find(meta):
+    items = [i for i in (cvh_get(f"/playlist?pub=745&aggr=mali&id={urllib.parse.quote(str(meta['mal_id']))}").get("items") or [])
+             if i.get("vkId") and str(i.get("episode") or "").isdecimal()]
+    if not items:
+        return None
+    # Название озвучки - только студия, как у других источников (по нему страница узнаёт ту же озвучку); тип дописывается,
+    # только если у студии их несколько. Дубль серии у той же озвучки - берётся первый, серии считаются без дублей
+    types = {}
+    for i in items:
+        types.setdefault(i.get("voiceStudio") or "Без названия", set()).add(i.get("voiceType") or "")
+    eps, voices, kinds = {}, {}, {}
+    for i in items:
+        studio, kind = i.get("voiceStudio") or "Без названия", i.get("voiceType") or ""
+        key = f"{studio} ({kind})" if len(types[studio]) > 1 and kind else studio
+        eps.setdefault(str(i["episode"]), {}).setdefault(key, str(i["vkId"]))
+        voices.setdefault(key, set()).add(str(i["episode"]))
+        kinds[key] = "subtitles" if "убтитр" in kind.lower() else "voice"
+    order = sorted(voices, key=lambda k: -len(voices[k]))
+    # default - озвучка, которую страница возьмёт сама (первая в списке): если в этой серии её нет, берётся другая того же типа
+    return {"ref": {"eps": eps, "default": order[0], "kinds": kinds},
+            "voices": [{"id": k, "title": k, "type": kinds[k], "episodes": len(voices[k])} for k in order], "episodes": sorted(eps, key=int)}
+
+
+def cvh_src_stream(ref, ep, voice):
+    eps = ref["eps"].get(str(ep)) or {}
+    vk = eps.get(voice) if voice else next(iter(eps.values()), None)
+    if not vk and voice == ref["default"]:
+        # Озвучку выбрала сама страница, а в этой серии её нет - другая того же типа. Выбранную человеком молча не подменяем
+        vk = next((v for k, v in eps.items() if ref["kinds"].get(k) == ref["kinds"].get(voice)), None)
+    if not vk:
+        raise ValueError("нет этой серии в этой озвучке")
+    src = cvh_get(f"/video/{urllib.parse.quote(vk)}").get("sources") or {}
+    streams, seen = [], set()
+    for key, label in CVH_QUALITIES:
+        if src.get(key) and label not in seen:
+            seen.add(label)
+            streams.append({"quality": label, "hls": False, "urls": {CVH_VIA: sign_proxy_url(src[key], CVH_UA, CVH_VIA)}, "subtitle": None})
+    if not streams:
+        raise ValueError("CDNVideoHub не отдал видео")
+    return {"streams": streams, "skips": [], "iframe": None}
+
+
 # HiAnime (как в ani-cli 5.1, плеер ZokoAnime находит серию по MAL id)
 
 def _hianime_embed(mal_id, ep, mode):
@@ -1427,6 +1487,7 @@ SOURCES = {
     "anilibria": ("AniLibria", "ru", anilibria_find, anilibria_src_stream),
     "animego": ("AnimeGO (Aniboom)", "ru", animego_find, animego_src_stream),
     "anime365": ("Anime365", "ru", anime365_find, anime365_src_stream),
+    "cvh": ("CDNVideoHub (до 1080p)", "ru", cvh_find, cvh_src_stream),
     "hianime": ("HiAnime", "en", hianime_find, hianime_src_stream),
     "miruro": ("Miruro", "en", miruro_find, miruro_src_stream),
 }
@@ -4344,7 +4405,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
         if rng:
             req_headers["Range"] = rng
 
-        conn = None
+        conn, sent = None, False
         try:
             conn, resp, final_url = open_http_stream(url, headers=req_headers, via=via, timeout=20)
             ct = resp.getheader("Content-Type") or "application/octet-stream"
@@ -4364,6 +4425,7 @@ class AnimeHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(rewritten)))
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
+                sent = True
                 self.wfile.write(rewritten)
                 return
 
@@ -4378,20 +4440,30 @@ class AnimeHandler(BaseHTTPRequestHandler):
             if not cl:
                 self.send_header("Connection", "close")
             self.end_headers()
+            sent = True
 
+            done = 0
             while True:
                 chunk = resp.read(65536)
                 if not chunk:
                     break
                 try:
                     self.wfile.write(chunk)
+                    done += len(chunk)
                 except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True
                     break
+            if cl and cl.isdecimal() and done < int(cl):
+                self.close_connection = True  # источник оборвал тихо: тело короче обещанного, иначе плеер ждал бы остаток вечно
         except Exception as e:
-            try:
-                self._send_json({"error": f"proxy error: {e}"}, 502)
-            except Exception:
-                pass
+            if sent:
+                # Заголовки уже ушли: ошибку в тело видео не дописываем, а рвём соединение - плеер перезапросит кусок
+                self.close_connection = True
+            else:
+                try:
+                    self._send_json({"error": f"proxy error: {e}"}, 502)
+                except Exception:
+                    pass
         finally:
             if conn:
                 try:

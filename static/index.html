@@ -4737,7 +4737,9 @@ function startStreamPlayback(token = state.playToken){
     setRouteBadge('Поток не найден', 'err');
     return;
   }
-  const chain = state.routePref === 'auto' ? ROUTE_CHAIN : [state.routePref];
+  // Поток только через один выход сервера (CDNVideoHub) - через него, какой бы выход ни был выбран
+  let chain = state.routePref === 'auto' ? ROUTE_CHAIN : [state.routePref];
+  if(!chain.some(r => st.urls[r]) && Object.keys(st.urls).length === 1) chain = Object.keys(st.urls);
   tryRouteIndex(st, chain, 0, token);
 }
 
@@ -4863,17 +4865,27 @@ function tryRouteIndex(st, chain, idx, token){
 // Обрыв посреди серии (пропал интернет, рвётся туннель выхода): переподключаемся с того же места,
 // пробуя выходы заново, пока страница открыта. Пауза растёт до 15 с.
 function reconnectStream(token){
-  if(token !== state.playToken || state.reconnectTimer) return;
+  if(token !== state.playToken || state.reconnectTimer || state.reconnectFetching) return;
   const at = videoEl.currentTime || state.pendingSeek || 0;
   state.reconnectTry = (state.reconnectTry || 0) + 1;
   const delay = Math.min(15000, 2000 * state.reconnectTry);
   setRouteBadge(`Связь пропала, переподключение через ${Math.round(delay / 1000)} с...`, 'warn');
-  state.reconnectTimer = setTimeout(() => {
+  state.reconnectTimer = setTimeout(async () => {
     state.reconnectTimer = null;
     if(token !== state.playToken) return;
     if(!navigator.onLine){ reconnectStream(token); return; }
     state.pendingSeek = at;
     state.reconnecting = true;
+    // Ссылки на видео живут несколько часов (CDNVideoHub, YouTube): со второй попытки поток берётся заново, со свежими ссылками
+    const cand = (state.autoCandidates || [])[state.autoCandidateIdx || 0];
+    if(cand && state.reconnectTry >= 2){
+      state.reconnectFetching = true;  // пока идёт запрос, второе переподключение не начинается
+      try{
+        const res = await fetchStream(cand.src, state.anime.id, state.curEp, cand.voice || '');
+        if(token !== state.playToken) return;
+        if(res.streams?.length){ state.streams = res.streams; populateQualities(); }
+      }catch{}finally{ state.reconnectFetching = false; }
+    }
     startStreamPlayback(token);
   }, delay);
 }
@@ -5656,7 +5668,7 @@ function startProgressSaver(){
 }
 // Позиция пишется раз в 10 с, а ещё на паузе и при уходе со страницы: короткий просмотр тоже попадает в "Продолжить".
 // progressDirty - после прошлой записи видео шло: открыть серию и не смотреть - не просмотр
-videoEl.addEventListener('timeupdate', () => { if(!videoEl.seeking) state.lastPlayPos = videoEl.currentTime; if(!videoEl.paused && !videoEl.seeking){ state.progressDirty = true; state.playedEp = state.anime?.id + ':' + state.streamEp; } });
+videoEl.addEventListener('timeupdate', () => { if(!videoEl.seeking) state.lastPlayPos = videoEl.currentTime; if(!state.hls && state.reconnectTry && !videoEl.paused) state.reconnectTry = 0; if(!videoEl.paused && !videoEl.seeking){ state.progressDirty = true; state.playedEp = state.anime?.id + ':' + state.streamEp; } });
 // Перемотка на паузе - тоже новое место, если эту серию уже смотрели
 videoEl.addEventListener('seeked', () => { if(state.streamEp && state.playedEp === state.anime?.id + ':' + state.streamEp) state.progressDirty = true; });
 videoEl.addEventListener('pause', () => saveProgress(false));

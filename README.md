@@ -181,9 +181,10 @@ everse-socks.ps1 -Server me@my-server -Bind 192.168.0.10 -RemotePort 1091
 | Kodik | RU | десятки озвучек и субтитров | да | [AnimeParsers](https://github.com/YaNesyTortiK/AnimeParsers), токен ищется сам |
 | AniLibria | RU | AniLibria | да | открытый API |
 | AnimeGO | RU | 10-20 озвучек | AniSkip | AnimeParsers, плеер Aniboom |
-| Anime365 | RU / EN | сотни переводов | - | API, только их встроенный плеер |
+| Anime365 | RU / EN | сотни переводов | - | с 2025 года видео только по платной подписке, источник показан красным |
 | HiAnime | EN | sub / dub | AniSkip | логика [ani-cli](https://github.com/pystardust/ani-cli), переписана на Python |
 | Miruro | EN | sub / dub | AniSkip | логика [ani-cli](https://github.com/pystardust/ani-cli), переписана на Python |
+| CDNVideoHub | RU | десятки озвучек, MP4 до 1080p | AniSkip | API плеера "CVH" (как у YummyAnime); ссылки привязаны к адресу, видео только через выход `cvh_exit`; лицензионных тайтлов нет |
 
 Вкладка "Кино": фильмы и сериалы по номеру Кинопоиска (`kp<номер>`, сериал - `kp<номер>s<сезон>`) и ролики YouTube (`yt<номер>`),
 та же страница, плеер, комнаты и история. Фильм без номера Кинопоиска - `tt<номер IMDb>`; номер нашёлся позже - история и
